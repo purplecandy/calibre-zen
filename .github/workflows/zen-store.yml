@@ -1,0 +1,118 @@
+# Send a published release to the Microsoft Store.
+#
+#   a release is published    its .msix is submitted for certification
+#   manual run                check, draft or submit the .msix of a tag
+#
+# zen-package.yml builds the package and drafts the release; publishing that
+# draft by hand is the go-ahead for this too. BUILDING.md, "Sending a release
+# to the Microsoft Store", has the setup and what makes it stop.
+#
+# There is no password: GitHub signs a short-lived token saying which
+# repository and environment this is, and Microsoft Entra accepts it.
+name: zen store
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to take the package from, like v0.6.0
+        type: string
+        required: true
+      action:
+        description: check signs in and looks. draft uploads and stops. submit sends it for certification
+        type: choice
+        options: [check, draft, submit]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zen-store
+  cancel-in-progress: false
+
+jobs:
+  store:
+    name: Microsoft Store
+    # Not for test pre-releases, nor the mirrored upstream installers.
+    if: github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v'))
+    # Microsoft's own examples run msstore only on Windows.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: microsoft-store
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRODUCT_ID: 9NH008LDLGVJ
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      ACTION: ${{ inputs.action || 'submit' }}
+      MSSTORE_VERSION: v0.4.5
+      MSSTORE_SHA256: a47aac4fc8e48ea7a46d9ac6e99988a881000eb9750ecdc9632b90cd05389060
+      # Where msstore looks for the token from GitHub.
+      MSSTORE_CLIENT_ASSERTION_FILE: store/token
+      # msstore prints emoji, which Python cannot repeat in the Windows code page.
+      PYTHONUTF8: 1
+    steps:
+      - id: setup
+        name: Is the Store sign-in set up?
+        env:
+          READY: ${{ secrets.STORE_TENANT_ID != '' && secrets.STORE_CLIENT_ID != '' && secrets.STORE_SELLER_ID != '' }}
+        run: |
+          if [ "$READY" != true ]; then
+            echo "::notice::Not sent to the Microsoft Store: the microsoft-store environment has no sign-in yet. See BUILDING.md."
+          fi
+          echo "ready=$READY" >> "$GITHUB_OUTPUT"
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: The package from the release
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a release tag"; exit 1; }
+          msix="calibre-zen-${TAG#v}-windows-x64.msix"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D store -p "$msix" -p "$msix.sha256"
+          python packaging/windows/store.py package "store/$msix" "${TAG#v}"
+          echo "MSIX=store/$msix" >> "$GITHUB_ENV"
+
+      - name: Microsoft's Store tool
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          curl -sSfL --retry 3 -o store/msstore.zip "https://github.com/microsoft/msstore-cli/releases/download/$MSSTORE_VERSION/MSStoreCLI-win-x64.zip"
+          echo "$MSSTORE_SHA256  store/msstore.zip" | sha256sum -c -
+          python -m zipfile -e store/msstore.zip store/msstore
+          # The token lasts minutes, so each step that signs in gets its own.
+          cat > store/token.sh <<'EOF'
+          curl -sSf --retry 3 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -er .value > store/token
+          EOF
+
+      - name: Sign in, and check no submission is open
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+          CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+          SELLER_ID: ${{ secrets.STORE_SELLER_ID }}
+        run: |
+          bash -eo pipefail store/token.sh
+          store/msstore/msstore.exe reconfigure --tenantId "$TENANT_ID" --clientId "$CLIENT_ID" --sellerId "$SELLER_ID" --clientAssertion
+          store/msstore/msstore.exe submission status "$PRODUCT_ID" 2>&1 | python packaging/windows/store.py idle
+
+      - name: Send it
+        if: steps.setup.outputs.ready == 'true' && env.ACTION != 'check'
+        run: |
+          bash -eo pipefail store/token.sh
+          args=(--appId "$PRODUCT_ID" --replacePackages --uploadTimeout 1800)
+          [ "$ACTION" = submit ] || args+=(--noCommit)
+          store/msstore/msstore.exe publish "$MSIX" "${args[@]}"
+          echo "$TAG: $ACTION done. [Partner Center](https://partner.microsoft.com/dashboard/products/$PRODUCT_ID/overview)" >> "$GITHUB_STEP_SUMMARY"
