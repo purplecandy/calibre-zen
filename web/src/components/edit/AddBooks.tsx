@@ -98,6 +98,31 @@ export function AddBooks() {
   )
 }
 
+/** Only check the fulfillment token's expiry, not the book's loan expiry. */
+async function isExpiredAcsm(file: File): Promise<boolean> {
+  if (!file.name.toLowerCase().endsWith('.acsm') || file.size > 64 * 1024)
+    return false
+  const token = new DOMParser().parseFromString(
+    await file.text(),
+    'application/xml',
+  ).documentElement
+  const namespace = 'http://ns.adobe.com/adept'
+  if (
+    token.namespaceURI !== namespace ||
+    token.localName !== 'fulfillmentToken'
+  )
+    return false
+
+  const expires = Array.from(token.children)
+    .find(
+      (el) => el.namespaceURI === namespace && el.localName === 'expiration',
+    )
+    ?.textContent?.trim()
+  // An explicit offset keeps the check independent of the browser's time zone.
+  if (!expires || !/(?:Z|[+-]\d{2}:\d{2})$/.test(expires)) return false
+  return Date.parse(expires) <= Date.now()
+}
+
 /** The files given to Add books, uploaded one at a time in the order given. */
 function useUploads(library: string) {
   const [list, setList] = useState<Upload[]>([])
@@ -127,10 +152,22 @@ function useUploads(library: string) {
     if (!next) return
     running.current = true
     patch(next.key, { state: 'sending' })
-    addBook(library, next.file, next.key, next.duplicates, (progress) =>
-      patch(next.key, { progress }),
-    )
-      .promise.then((result) => {
+    isExpiredAcsm(next.file)
+      .then((expired) => {
+        if (expired) {
+          throw new Error(
+            'This ACSM file has expired. Download a new one from your library or bookseller.',
+          )
+        }
+        return addBook(
+          library,
+          next.file,
+          next.key,
+          next.duplicates,
+          (progress) => patch(next.key, { progress }),
+        ).promise
+      })
+      .then((result) => {
         patch(next.key, {
           result,
           progress: 1,
