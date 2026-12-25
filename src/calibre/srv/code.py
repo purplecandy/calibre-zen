@@ -291,13 +291,14 @@ def get_field_list(db: Cache) -> list[str]:
     return [f for f, d in fieldlist if d and f in available]
 
 
-BROWSE_FIELD_ORDER = ('series', 'authors', 'publisher', 'tags', 'formats', 'rating', 'pubdate')
+BROWSE_FIELD_ORDER = ('series', 'authors', 'publisher', 'tags', 'formats', 'languages', 'rating', 'pubdate')
 BROWSE_FIELD_ICONS = {
     'series': 'book',
     'authors': 'user',
     'publisher': 'library',
     'tags': 'tags',
     'formats': 'convert',
+    'languages': 'language',
     'rating': 'star',
     'pubdate': 'date',
 }
@@ -307,6 +308,7 @@ BROWSE_FIELD_DESCRIPTIONS = {
     'publisher': _('Browse all publishers'),
     'tags': _('Browse all tags'),
     'formats': _('Browse all formats'),
+    'languages': _('Browse by language'),
     'rating': _('Browse by rating'),
     'pubdate': _('Browse by published date'),
 }
