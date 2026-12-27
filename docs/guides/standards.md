@@ -145,8 +145,9 @@ title and what turning it off gives back. The part reads it through
 
 ### W5 · Our names are marked · should
 
-State we add to calibre's objects starts with `_zen_`. Preference keys
-start with `zen_`.
+Private state we add to calibre's objects starts with `_zen_`. A handle
+other code or tests reach, such as `gui.zen_centre`, starts with `zen_`.
+Preference keys start with `zen_`.
 
 - Why: it can't collide with calibre's own names, and grep finds it.
 
@@ -247,7 +248,7 @@ library.
 
 ## The web app
 
-Paths: `web/src/**`
+Paths: `web/**`
 
 ### B1 · Components use lib, not the browser · must
 

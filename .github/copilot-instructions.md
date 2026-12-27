@@ -28,8 +28,8 @@ Get these right before flagging anything.
 
 ## Rules to enforce
 
-These are the repository's own rules, from `.claude/CLAUDE.md` and
-`src/calibre_zen/README.md`. A violation is a finding even when the code works.
+These are the repository's own rules, from `docs/guides/standards.md`, which
+lists them all by id, and `src/calibre_zen/README.md`. A violation is a finding even when the code works.
 
 1. **No upstream edits for looks or behaviour.** Files under `src/calibre/`
    may change only for: the four-line overlay hook in `gui2/__init__.py`,
