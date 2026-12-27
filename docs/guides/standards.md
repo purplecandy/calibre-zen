@@ -27,6 +27,10 @@ Two facts to get right before reporting anything:
   it.
 - **Lint and formatting are CI's job.** `ruff check`, `ruff format` and
   shellcheck run on every pull request.
+- **This tree isn't built.** An installed calibre supplies the interpreter,
+  Qt and the compiled parts, and only Python is read from `src/`. calibre's
+  `./setup.py build`, which `local-agent.md` describes, isn't used here, so
+  don't ask for it.
 
 These aren't findings:
 
@@ -189,6 +193,16 @@ comment says what it depends on.
 
 - Why: a private detail is what upstream moves without warning, and the
   merge after that breaks quietly.
+
+### W8 · A rebuilt part takes one of two shapes · should
+
+When a stylesheet can't reach a widget, rebuild it in one of two ways. Our
+own widget reads calibre's model, like `filters/` does with `TagsModel`. Or
+calibre's widget stays, with our delegate in front of it, like the book
+list in `centre/`. Read that part's section in the overlay README first.
+
+- Why: both keep calibre's data and behaviour underneath, so an upstream
+  change to either still reaches the user.
 
 ## The content server
 
@@ -355,8 +369,14 @@ Paths: `src/calibre_zen/**/*.py`, `src/calibre_zen/onboarding/**`, `web/src/**`
 
 ### L1 · Plain words · should
 
-Text a person sees in the app, the reader or the web app is plain: short
-sentences, no long punctuation, never bossy. Code comments are exempt.
+Text a person sees in the app, the reader or the web app is plain. Code
+comments are exempt.
+
+- Sixth-grade English, and short sentences.
+- Two sentences a paragraph, and bullets for things that run in parallel.
+- No long punctuation: no semicolons, dashes or brackets joining clauses.
+- Positive and helpful, never bossy.
+- Once a screen is about the app, stop naming it.
 
 ## The pull request
 
@@ -365,13 +385,34 @@ Paths: any
 ### R1 · A visible change shows screenshots · should
 
 A pull request that changes anything a person sees has before and after
-screenshots of each screen it touches. A refactor shows the main screens
+screenshots of each screen it touches, and of any new state, such as an
+error, a dialog or an empty list. A refactor shows the main screens
 unchanged.
+
+- Take both sides from a build of each, on copies of the same library, and
+  diff each pair. The diff finds what changed.
+- Take them headless, never from the screen.
+- Host them on the `pr-assets` branch, one folder per pull request, and link
+  the `raw.githubusercontent.com` addresses.
 
 ### R2 · The description covers the change · should
 
 Every file or behaviour the diff changes is explained by the description.
 Anything else is a separate pull request.
+
+### R3 · The description is for the decision · should
+
+The description follows `.github/pull_request_template.md`: Why, Before and
+after, Screenshots, Trade-offs, Changelog, and What needs your eyes. It says
+what the diff can't: why the change exists, what a person sees, what was
+given up and how much attention it needs. A section that would only say
+"nothing" is deleted.
+
+- Implementation stays out unless the change touches something rigid, like
+  a schema, a file format or a public interface.
+- What needs your eyes gives the risk in one line and a quick check. It asks
+  for a real review only for a change of approach, something rigid or
+  something hard to undo, and says where to look.
 
 ## Docs
 
@@ -380,5 +421,5 @@ Paths: any
 ### D1 · The contract stays true · should
 
 A change to how a part works updates its section in
-`src/calibre_zen/README.md`: the layout tree, the env table and the
-`hooks.py` docstring. A change to a web rule updates `web/README.md`.
+`src/calibre_zen/README.md`, the layout tree there, and the `hooks.py`
+docstring. A new `CALIBRE_ZEN_` variable is named in its part's section. A change to a web rule updates `web/README.md`.
