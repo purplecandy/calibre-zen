@@ -224,6 +224,21 @@ class Served(Scratch):
             self.assertEqual(self.get(server, '/app/_astro/a.js')[0], 200)
             self.assertEqual(self.get(server, '/interface-data/update')[0], 401)
 
+    def test_languages_are_a_filter(self):
+        "calibre lists and searches languages, but leaves them out of the sidebar's fields."
+        import json
+
+        with self.server() as server:
+            server.handler.router.ctx.library_broker.get(None).set_field('languages', {1: ('nld',), 2: ('eng',)})
+            fields = json.loads(self.get(server, '/interface-data/books-init?num=1')[2])['browse_fields']
+            keys = [f['key'] for f in fields]
+            self.assertEqual(keys.count('languages'), 1, 'once, however many servers have been started')
+            icon = next(f['icon'] for f in fields if f['key'] == 'languages')
+            self.assertTrue(os.path.exists(os.path.join(repo_root(), 'imgsrc', 'srv', icon + '.svg')), f'calibre has no {icon} icon')
+
+            items = json.loads(self.get(server, '/interface-data/browse-field/languages')[2])['items']
+            self.assertEqual({i['name']: i['search'] for i in items}, {'Dutch': 'languages:"=Dutch"', 'English': 'languages:"=English"'})
+
     def test_not_built(self):
         from calibre_zen.web import serve
 

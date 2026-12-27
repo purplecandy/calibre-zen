@@ -1931,6 +1931,9 @@ app it is reaching parity with, are in `docs/plans/web/`.
   `/zen/status` does: on the host directly, and on the window's server
   through a wrap of `embedded.Server.__init__`. `CALIBRE_ZEN_WEB=0` leaves it
   out.
+- **Filters.** The sidebar shows the fields calibre's server says it can
+  browse by. `calibre_zen/web/browse.py` adds Languages to that list from
+  outside; calibre's own app reads the same list and gains it too.
 - **The prefix.** The build is made under a placeholder base,
   `/__zen_prefix__/app/`, and every text file is sent with it replaced by the
   server's `--url-prefix`, often nothing. Binary files go out as they are.
