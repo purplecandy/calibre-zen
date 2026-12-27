@@ -6,7 +6,7 @@ import { IconPlus } from '@tabler/icons-react'
 import { addBook } from '@/lib/edit'
 import { describeError } from '@/lib/errors'
 import { useEventListener } from '@/lib/hooks'
-import { isBook, type Upload } from '@/lib/model/files'
+import { isBook, isExpiredAcsm, type Upload } from '@/lib/model/files'
 import { booksChanged, useCanEdit } from '@/lib/queries'
 import { setView } from '@/lib/state'
 import { useLibraryContext } from '@/components/app/LibraryContext'
@@ -96,31 +96,6 @@ export function AddBooks() {
       />
     </>
   )
-}
-
-/** Only check the fulfillment token's expiry, not the book's loan expiry. */
-async function isExpiredAcsm(file: File): Promise<boolean> {
-  if (!file.name.toLowerCase().endsWith('.acsm') || file.size > 64 * 1024)
-    return false
-  const token = new DOMParser().parseFromString(
-    await file.text(),
-    'application/xml',
-  ).documentElement
-  const namespace = 'http://ns.adobe.com/adept'
-  if (
-    token.namespaceURI !== namespace ||
-    token.localName !== 'fulfillmentToken'
-  )
-    return false
-
-  const expires = Array.from(token.children)
-    .find(
-      (el) => el.namespaceURI === namespace && el.localName === 'expiration',
-    )
-    ?.textContent?.trim()
-  // An explicit offset keeps the check independent of the browser's time zone.
-  if (!expires || !/(?:Z|[+-]\d{2}:\d{2})$/.test(expires)) return false
-  return Date.parse(expires) <= Date.now()
 }
 
 /** The files given to Add books, uploaded one at a time in the order given. */
