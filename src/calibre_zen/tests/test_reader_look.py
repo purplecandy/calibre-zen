@@ -101,6 +101,31 @@ class TestReaderLook(ZenTestCase):
         missing = [n for n in names if not re.search(rf'--calibre-color-{re.escape(n)}:[^;]*!important;', sheet)]
         self.assertEqual(missing, [], 'calibre colours the sheet does not take over')
 
+    def test_the_markup_the_rules_hang_on_is_still_there(self):
+        """
+        calibre 9.21 turned the reader's icons from svgs and links into real
+        buttons, and the rules for them matched nothing without a word. Each
+        row is a selector we rely on and the calibre source that makes it. When
+        one fails, look at that screen again and fix the rule with the row.
+        """
+        from calibre_zen.reader import look
+
+        pyj = os.path.normpath(os.path.join(os.path.dirname(look.__file__), '..', '..', '..', 'pyj'))
+        if not os.path.exists(pyj):
+            self.skipTest('src/pyj is not here')
+        sheet = look.stylesheet()
+        for selector, path, source in (
+            ('[id^="bar-"] button.simple-link > svg', 'read_book/read_aloud.pyj', r"E\.button\(svgicon\(.+class_='simple-link'"),
+            ('#book-content-popup-overlay > div[role="dialog"]', 'read_book/content_popup.pyj', r"E\.div\(E\.div\(\), role='dialog'"),
+            ('> div:first-child > div > button > svg', 'read_book/content_popup.pyj', r'return E\.button\(svgicon\(icon\)'),
+            ('> div[role="group"] > button.quick-size[aria-pressed="true"]', 'read_book/prefs/font_size.pyj', r"class_='quick-size'[^)]*\)?[^)]*aria_pressed="),
+            ('> ul > li[aria-checked="true"]', 'widgets.pyj', r"E\.li\(role='radio', aria_checked="),
+        ):
+            with self.subTest(selector):
+                self.assertIn(selector, sheet)
+                with open(os.path.join(pyj, *path.split('/')), encoding='utf-8') as f:
+                    self.assertRegex(f.read(), source, f'{path} no longer makes this')
+
     def test_light_and_dark_differ(self):
         from calibre_zen.reader import look
 

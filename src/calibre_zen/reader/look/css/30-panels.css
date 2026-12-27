@@ -511,7 +511,7 @@
   & > ul > li:hover {
     border-color: var(--zen-muted) !important;
   }
-  & > ul > li.current-color {
+  & > ul > li[aria-checked="true"] {
     border-color: var(--zen-ring-color) !important;
     box-shadow: var(--zen-ring);
   }

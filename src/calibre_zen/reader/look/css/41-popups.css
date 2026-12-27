@@ -3,10 +3,11 @@
  * is clicked (read_book/content_popup.pyj).
  *
  *   #book-content-popup-overlay        a full-size layer, centring its child
- *     > div                            the card
+ *     > div[role=dialog]               the card. Its empty sibling is upstream's
+ *                                      focus trap, and must stay unstyled
  *         > div                        the header: the note's title, and two
  *             > h3                     buttons, "go to this note" and "close"
- *             > div > a > svg
+ *             > div > button > svg
  *         > iframe                     the note itself, from the book
  *
  * Only the frame is ours. The note is in an iframe of another origin and is
@@ -18,7 +19,7 @@
  * text colour is, the border is a faint version of it.
  */
 
-#book-content-popup-overlay > div {
+#book-content-popup-overlay > div[role="dialog"] {
   margin: 16px;
   padding: 12px 16px 14px;
   border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
@@ -30,22 +31,22 @@
    padding, margin and a 2px rule on it as an inline style, on whichever side
    the writing mode puts it; the sides that are unused have width 0, so only
    the colour has to change. */
-#book-content-popup-overlay > div > div:first-child {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child {
   gap: 12px;
   border-color: color-mix(in srgb, currentColor 14%, transparent) !important;
 }
 /* The rule is 2px upstream, on one side: the bottom, or in vertical writing the
    side the note is read from. A hairline is what the rest of the UI uses. */
-#book-content-popup-overlay > div > div:first-child[style*="border-bottom: 2px"] {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child[style*="border-bottom: 2px"] {
   border-bottom-width: 1px !important;
 }
-#book-content-popup-overlay > div > div:first-child[style*="border-left: 2px"] {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child[style*="border-left: 2px"] {
   border-left-width: 1px !important;
 }
-#book-content-popup-overlay > div > div:first-child[style*="border-right: 2px"] {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child[style*="border-right: 2px"] {
   border-right-width: 1px !important;
 }
-#book-content-popup-overlay > div > div:first-child > h3 {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > h3 {
   margin: 0;
   font-family: var(--zen-font);
   font-size: var(--zen-font-size-title);
@@ -55,10 +56,10 @@
 
 /* The two buttons: 28px squares with an 18px glyph, a wash on hover. Upstream
    grows them by half again on hover and doubles them when pressed. */
-#book-content-popup-overlay > div > div:first-child > div {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > div {
   gap: 2px;
 }
-#book-content-popup-overlay > div > div:first-child > div > a {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > div > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -66,6 +67,9 @@
   width: 28px;
   height: 28px;
   margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   border-radius: var(--zen-radius-control);
   color: inherit;
   opacity: 0.75;
@@ -75,20 +79,21 @@
     opacity var(--zen-duration-fast) var(--zen-ease),
     transform var(--zen-duration-fast) var(--zen-ease);
 }
-#book-content-popup-overlay > div > div:first-child > div > a:hover {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > div > button:hover {
   background: color-mix(in srgb, currentColor 10%, transparent);
   opacity: 1;
   transform: none;
 }
-#book-content-popup-overlay > div > div:first-child > div > a:active {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > div > button:active {
   background: color-mix(in srgb, currentColor 16%, transparent);
   transform: scale(0.94);
 }
-#book-content-popup-overlay > div > div:first-child > div > a:focus-visible {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > div > button:focus-visible {
   opacity: 1;
+  outline: none;
   box-shadow: var(--zen-ring);
 }
-#book-content-popup-overlay > div > div:first-child > div > a > svg {
+#book-content-popup-overlay > div[role="dialog"] > div:first-child > div > button > svg {
   width: 18px !important;
   height: 18px !important;
   --zen-icon-stroke: 1.5;
