@@ -1,5 +1,7 @@
 /* Buttons */
 
+QPushButton, QToolButton, QCheckBox, QRadioButton { icon-size: ${button_icon_size}px; }
+
 QPushButton {
     background-color: $button;
     color: palette(button-text);
