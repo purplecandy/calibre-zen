@@ -36,7 +36,7 @@ MACOS_FILE = re.compile(r'-macos\.dmg$')
 def macos_minimum() -> str:
     "From calibre's own source, which package.sh checks against its app."
     with open(os.path.join(REPO, 'bypy', 'macos', '__main__.py'), encoding='utf-8') as f:
-        m = re.search(r"^MINIMUM_SYSTEM_VERSION = '([\d.]+)'$", f.read(), re.M)
+        m = re.search(r"^MINIMUM_SYSTEM_VERSION = '([\d.]+)'$", f.read(), re.MULTILINE)
     if m is None:
         raise SystemExit('bypy/macos/__main__.py no longer says which macOS calibre needs')
     return m.group(1)
