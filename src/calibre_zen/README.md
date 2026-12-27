@@ -157,6 +157,7 @@ forms/                a grouped form, laid out by the FORM_* tokens -- see "Form
 download/             the Download metadata dialog: match cards, a preview panel, cover tiles -- see "Download metadata"
 rating.py             calibre's rating widget and rating cells as clickable stars
 dates.py              the calendar a date field opens, in the theme
+tables.py             Manage tags on a Mac, without the memory running away
 reader/               a reader started ahead of time -- see "A reader already running"
   __init__.py         install(): the two wraps
   spare.py            the main window's side: when to start one, when it is
@@ -785,13 +786,25 @@ a point size, because the same card is drawn on a Default tile and on a Tiny
 one. Stand-ins are cached per book, size and palette, keyed on the title and
 authors too, so an edit or a scheme switch shows on the next paint.
 
-The grid's **text colour** is corrected as well, by a wrap of
-`GridView.do_set_color`: calibre's own title strip under each cover (Look &
-feel -> Cover grid -> Show a field under the covers) had the same near-white
-ink. It now takes the application palette's text colour, except when the
-reader has a background texture, which calibre still paints and so still
-chooses for. If a stand-in ever fails to render, calibre's text falls back in
-that colour, and `tiles.py` rings the box it is written in.
+The grid's **colours** are corrected as well, by a wrap of
+`GridView.do_set_color` that runs every time calibre sets them: at startup,
+after Look & feel -> Cover grid changes, and on a switch between light and
+dark.
+
+- **Text.** calibre's own title strip under each cover (Look & feel -> Cover
+  grid -> Show a field under the covers) had the same near-white ink. It now
+  takes the application palette's text colour. If a stand-in ever fails to
+  render, calibre's text falls back in that colour, and `tiles.py` rings the
+  box it is written in.
+- **Background.** The app sheet paints the grid in the theme's base colour,
+  but only wins at startup. On every later call calibre put its default grey
+  back on the viewport, and it stayed. So while calibre's grid colour is still
+  its default, the wrap puts the theme's base colour on the view and its
+  viewport. A colour the reader picked is not the default, and calibre keeps
+  painting it.
+
+A background texture is calibre's to paint, so with one set the wrap changes
+neither.
 
 ### Cover-grid tiles
 
@@ -1012,6 +1025,19 @@ not its layout, so `sizeHint` adds the footer, or the popup would squeeze the
 last weeks out. The same sheet gives every date field -- calibre's or not --
 the combo box's chevron in place of Fusion's bevelled strip.
 `CALIBRE_ZEN_DATES=0` gives Qt's calendar back.
+
+### Manage tags on a Mac
+
+`TagListEditor` fills its table a cell at a time. On macOS, once anything has
+asked the app for its accessibility tree, Qt rebuilds that tree for the whole
+table on every changed cell and frees the old ones only when the event loop
+turns, so opening the dialog costs the square of the number of tags: 1.6 GB
+for 2,000, 4.8 GB for 4,000. Stock calibre does the same. `tables.py` gives
+`TleTableWidget` a `dataChanged` that passes the first change on and holds the
+rest until the event loop turns, then sends one that covers the table. Bulk
+edits in the dialog go through the same slot. Measuring it needs a real cocoa
+window and something reading the accessibility tree: offscreen has neither, so
+the tests count what reaches Qt instead. `CALIBRE_ZEN_TABLES=0`.
 
 ### Dropdown lists
 
@@ -1544,7 +1570,9 @@ rides along -- as calibre's:
 
 The feed is `latest.json`, written by the release workflow beside the
 packages: `zen_version`, `calibre_version`, the release page `url`, and every
-file with its sha256 and size. GitHub serves the newest *published* release's
+file with its sha256 and size. The macOS files are in a `macos` part of their
+own with the `minimum` macOS they open on, out of the sight of 0.5.0, whose
+updater would install them on a Mac too old to run them. GitHub serves the newest *published* release's
 copy at a fixed address, so a draft announces nothing and the
 `upstream-<version>` mirror pre-releases are never mistaken for one. The
 fetch is one verified HTTPS GET over the crash reporter's connection, with
@@ -1581,6 +1609,9 @@ The package is chosen by how this copy was installed:
 | Windows `.msi` | `-windows-x64.msi` | `msiexec /passive`, which upgrades in place, then the launcher again |
 | Calibre Zen Portable | `-portable-installer-<v>.exe` | the installer given this folder, which upgrades it without asking |
 | Homebrew, Flatpak, Store, source, `.txz` | none | calibre's Get update, and a line saying where it updates |
+
+On a Mac older than the feed's `minimum` the dialog says which macOS the
+release needs and downloads nothing.
 
 The quit is calibre's own. `Main.quit(restart=True)` closes the library, stops
 the workers and leaves the event loop, and `calibre.gui2.main.main()` then

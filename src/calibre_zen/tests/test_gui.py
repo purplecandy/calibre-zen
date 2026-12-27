@@ -510,6 +510,61 @@ class TestMainWindow(ZenTestCase):
         self.assertEqual(view.palette().color(QPalette.ColorRole.Text), text)
         self.assertEqual(view.delegate.highlight_color, text)
 
+    def grid_background(self) -> str:
+        "The colour painted in the grid's top left corner, outside every tile."
+        process_events(50)
+        return self.gui.grid_view.viewport().grab().toImage().pixelColor(1, 1).name()
+
+    def show_grid(self):
+        av = self.gui.library_view.alternate_views
+        self.addCleanup(av.show_view, None)
+        av.show_view('grid')
+        return self.gui.grid_view
+
+    def test_the_grid_keeps_the_theme_s_background(self):
+        "calibre re-applies its own dark grey whenever the grid's settings or the theme change."
+        from calibre.gui2 import gprefs, qapplication_or_fail
+
+        view = self.show_grid()
+        app = qapplication_or_fail()
+        before = gprefs['color_palette']
+
+        def restore():
+            gprefs['color_palette'] = before
+            app.palette_manager.refresh_palette()
+
+        self.addCleanup(restore)
+        seen = set()
+        for mode in ('dark', 'light'):
+            gprefs['color_palette'] = mode
+            app.palette_manager.refresh_palette()
+            base = app.palette().base().color().name()
+            seen.add(base)
+            self.assertEqual(self.grid_background(), base, f'after switching to {mode}')
+            view.refresh_settings()
+            self.assertEqual(self.grid_background(), base, f'after changing the grid settings in {mode}')
+        self.assertEqual(len(seen), 2, 'light and dark have the same background, so this proves nothing')
+
+    def test_a_grid_background_someone_picked_is_left_alone(self):
+        from calibre.gui2 import gprefs
+
+        view = self.show_grid()
+        before = gprefs['cover_grid_background']
+
+        def restore():
+            gprefs['cover_grid_background'] = before
+            view.refresh_settings()
+
+        self.addCleanup(restore)
+        gprefs['cover_grid_background'] = dict(before, migrated=True, light=[200, 220, 240], dark=[200, 220, 240])
+        view.refresh_settings()
+        self.assertEqual(self.grid_background(), '#c8dcf0')
+
+        gprefs['cover_grid_background'] = dict(before, migrated=True, light_texture=':dark_wood.png', dark_texture=':dark_wood.png')
+        view.refresh_settings()
+        self.assertIsNotNone(view._texture_pixmap, 'the texture did not load')
+        self.assertFalse(view.viewport().autoFillBackground(), 'a flat colour is painted over the texture')
+
     # ------------------------------------------------ Preferences -> Look & feel
 
     def look_and_feel_dialog(self):
@@ -735,6 +790,92 @@ class TestColumnsForm(ZenTestCase):
                 self.assertFalse(w.today_button.isVisible())
             if dt not in ('comments', 'bool'):
                 self.assertTrue(w.clear_button.isVisible(), f'{w.col_metadata["name"]} lost its clear button')
+
+
+class TestManyTags(ZenTestCase):
+    "Manage tags tells Qt about its cells together: see tables.py."
+
+    def setUp(self):
+        from calibre_zen import tables
+
+        self.told = []
+        orig = tables.tell_qt
+
+        def tell_qt(table, top_left, bottom_right, roles):
+            self.told.append((top_left.row(), bottom_right.row()))
+            orig(table, top_left, bottom_right, roles)
+
+        tables.tell_qt = tell_qt
+        self.addCleanup(setattr, tables, 'tell_qt', orig)
+
+    def table(self, rows):
+        from qt.core import QTableWidgetItem
+
+        from calibre.gui2.dialogs.tag_list_editor_table_widget import TleTableWidget
+
+        t = TleTableWidget()
+        self.addCleanup(t.deleteLater)
+        t.setColumnCount(5)
+        t.setRowCount(rows)
+        for r in range(rows):
+            for c in range(5):
+                t.setItem(r, c, QTableWidgetItem(f'{r} {c}'))
+        return t
+
+    def test_filling_is_one_change_not_one_per_cell(self):
+        t = self.table(300)
+        self.assertEqual(self.told, [(0, 0)])
+        process_events(50)
+        self.assertEqual(self.told, [(0, 0), (0, 299)])
+        self.assertEqual(t.item(299, 4).text(), '299 4')
+
+    def test_changing_many_is_one_change_and_changing_one_is_at_once(self):
+        t = self.table(300)
+        process_events(50)
+        self.told.clear()
+        t.item(7, 0).setText('one')
+        self.assertEqual(self.told, [(7, 7)])
+        process_events(50)
+        self.assertEqual(self.told, [(7, 7)], 'a lone change was told twice')
+        self.told.clear()
+        for r in range(300):
+            t.item(r, 0).setText('many')
+        process_events(50)
+        self.assertEqual(self.told, [(0, 0), (0, 299)])
+
+    def test_a_table_thrown_away_with_changes_held(self):
+        from qt.core import sip
+
+        t = self.table(20)
+        self.told.clear()
+        sip.delete(t)
+        self._cleanups.pop()
+        process_events(50)
+        self.assertEqual(self.told, [])
+
+    def test_a_handler_calibre_adds_later_is_still_called(self):
+        from unittest import mock
+
+        from qt.core import QTableWidget
+
+        from calibre.gui2.dialogs.tag_list_editor_table_widget import TleTableWidget
+        from calibre_zen import tables
+
+        seen = []
+
+        def calibres_own(table, top_left, bottom_right, roles=()):
+            seen.append((top_left.row(), bottom_right.row()))
+            QTableWidget.dataChanged(table, top_left, bottom_right, roles)
+
+        with (
+            mock.patch.object(TleTableWidget, 'dataChanged', calibres_own),
+            mock.patch.object(tables, '_installed', False),
+            mock.patch.object(tables, '_orig_data_changed', None),
+        ):
+            self.assertTrue(tables.install())
+            self.table(20)
+            process_events(50)
+        self.assertEqual(seen, [(0, 0), (0, 19)])
 
 
 class TestPlaceholder(ZenTestCase):
