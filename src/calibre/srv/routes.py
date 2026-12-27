@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from operator import attrgetter
-from typing import TYPE_CHECKING, Concatenate, Literal, Protocol, Self, cast
+from typing import TYPE_CHECKING, Concatenate, Literal, Self, cast
 from urllib.parse import quote as urlquote
 
 from calibre.srv.errors import HTTPNotFound, HTTPSimpleResponse, RouteError
@@ -65,10 +65,6 @@ def route_key(route: str) -> str:
     return route.partition('{')[0].rstrip('/')  # ]]]}}))
 
 
-class EndpointFunction(Protocol):
-    def __call__(self, ctx: Context, rd: RequestData, *path_segments: object) -> object: ...
-
-
 # Converts the output of an endpoint, the result is passed to
 # HTTPConnection.finalize_output(), which accepts many kinds of output
 PostProcessFunc = Callable[[Context, RequestData, 'RouteFunction', object], object]
@@ -104,7 +100,7 @@ class RouteFunction:
 
     @property
     def __name__(self) -> str:
-        return self.f.__name__  # ty: ignore[unresolved-attribute]
+        return self.f.__name__  # ty: ignore[missing-attribute]
 
     def __call__(self, ctx: Context, rd: RequestData, *path_segments: object) -> object:
         return self.f(ctx, rd, *path_segments)

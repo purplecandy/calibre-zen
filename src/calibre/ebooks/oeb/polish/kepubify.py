@@ -19,8 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, cast
 
-from css_parser import CSSParser
-from css_parser.css import CSSComment, CSSPageRule, CSSRule
+from kgcss import Comment, PageRule, StyleRule, parse_stylesheet
 from lxml import etree
 
 from calibre.ebooks.metadata import authors_to_string
@@ -40,7 +39,7 @@ from calibre.utils.resources import get_path as P
 from calibre.utils.short_uuid import uuid4
 
 if TYPE_CHECKING:
-    from css_parser.css import CSSStyleSheet
+    from kgcss import Rule, Stylesheet
 
     from calibre.ebooks.metadata.book.base import Metadata
 
@@ -73,11 +72,6 @@ KOBO_CSS = 'div#book-inner { margin-top: 0; margin-bottom: 0; }'
 KOBO_SPAN_CSS = '.koboSpan { -webkit-text-combine: inherit; }'
 
 
-@lru_cache(2)
-def css_parser() -> CSSParser:
-    return CSSParser(validate=False)
-
-
 class Options(NamedTuple):
     extra_css: str = ''
     hyphenation_css: str = ''
@@ -90,10 +84,6 @@ class Options(NamedTuple):
     @property
     def needs_stylesheet_processing(self) -> bool:
         return self.remove_at_page_rules or self.remove_widows_and_orphans or self.for_removal
-
-
-def outer_html(node: etree._Element) -> str:
-    return etree.tostring(node, encoding='unicode', with_tail=False)
 
 
 @lru_cache(2)
@@ -335,52 +325,54 @@ def nest_css_comments(text: str) -> str:
     return text.replace('*/', '*\u200c/')
 
 
+def unnest_css_comments(text: str) -> str:
+    return text.replace('*\u200c/', '*/')
+
+
 def process_stylesheet(css: str, opts: Options) -> str:
     has_comment_cookie = CSS_COMMENT_COOKIE in css
     if opts.for_removal and not has_comment_cookie:
         return css  # avoid expensive parse
-    sheet = css_parser().parseString(css)
+    sheet = parse_stylesheet(css)
     changed = False
-    page_rules = []
+    page_rules: list[tuple[int, Rule]] = []
     if has_comment_cookie:
-        for i, rule in enumerate(sheet.cssRules):
-            if rule.type == CSSRule.STYLE_RULE:
+        for i, rule in enumerate(sheet.rules):
+            if isinstance(rule, StyleRule):
                 s = rule.style
                 for q in ('widows', 'orphans'):
-                    if (prop := s.getProperty(f'-{CSS_COMMENT_COOKIE}-{q}')) is not None:
+                    if (prop := s.get_property(f'-{CSS_COMMENT_COOKIE}-{q}')) is not None:
                         prop.name = q
                         changed = True
-            elif rule.type == CSSRule.COMMENT:
-                if rule.cssText.startswith(f'/* {CSS_COMMENT_COOKIE}: '):
+            elif isinstance(rule, Comment):
+                if rule.css_text.startswith(f'/* {CSS_COMMENT_COOKIE}: '):
                     page_rules.append((i, rule))
                     changed = True
     for i, cr in page_rules:
-        pr = CSSPageRule()
-        pr.cssText = cr.cssText[len(f'/* {CSS_COMMENT_COOKIE}: ') : -3]
-        sheet.deleteRule(i)
-        sheet.insertRule(pr, i)
+        sheet.delete_rule(i)
+        sheet.insert_rule(unnest_css_comments(cr.css_text[len(f'/* {CSS_COMMENT_COOKIE}: ') : -3]), i)
 
     if opts.for_removal:
-        return sheet.cssText if changed else css
+        return sheet.css_text if changed else css
 
-    for i, rule in enumerate(sheet.cssRules):
-        if rule.type == CSSRule.STYLE_RULE:
+    page_rules = []
+    for i, rule in enumerate(sheet.rules):
+        if isinstance(rule, StyleRule):
             if opts.remove_widows_and_orphans:
                 s = rule.style
                 for q in ('widows', 'orphans'):
-                    if (prop := s.getProperty(q)) is not None:
+                    if (prop := s.get_property(q)) is not None:
                         changed = True
                         prop.name = f'-{CSS_COMMENT_COOKIE}-{q}'
-        elif rule.type == CSSRule.PAGE_RULE:
+        elif isinstance(rule, PageRule):
             if opts.remove_at_page_rules:
                 changed = True
                 page_rules.append((i, rule))
 
     for i, pr in page_rules:
-        comment = CSSComment(f'/* {CSS_COMMENT_COOKIE}: {nest_css_comments(pr.cssText)} */')
-        sheet.deleteRule(i)
-        sheet.insertRule(comment, i)
-    return sheet.cssText if changed else css
+        sheet.delete_rule(i)
+        sheet.insert_rule(f'/* {CSS_COMMENT_COOKIE}: {nest_css_comments(pr.css_text)} */', i)
+    return sheet.css_text if changed else css
 
 
 def kepubify_parsed_html(root: etree.Element, kobo_js_href: str, opts: Options, metadata_lang: str = 'en') -> None:
@@ -412,17 +404,21 @@ def kepubify_html_path(path: str, kobo_js_href: str = KOBO_JS_NAME, metadata_lan
 
 
 def is_probably_a_title_page(root: etree._Element) -> bool:
-    for title in XPath('//h:title')(root):
-        if title.text:
-            words = title.text.lower().split()
-            if 'cover' in words:
-                return True
-        title.text = None
-    text = etree.tostring(root, method='text', encoding='unicode')
+    for title in XPath('//h:head/h:title')(root):
+        if 'cover' in ''.join(title.itertext()).lower().split():
+            return True
+    # Only count visible text, not stylesheets, scripts or the text
+    # alternative of SVG images, such as the book title in calibre generated
+    # cover pages
+    text = ''.join(
+        XPath(
+            '//h:body//text()[not(ancestor::h:style or ancestor::h:script or ancestor::svg:style or ancestor::svg:script'
+            ' or ancestor::svg:title or ancestor::svg:desc)]'
+        )(root)
+    )
     textlen = len(re.sub(r'\s+', '', text))
-    num_images = len(XPath('//h:img')(root))
-    num_svgs = len(XPath('//h:svg')(root))
-    return (num_images + num_svgs == 1 and textlen <= 10) or (textlen <= 50 and (num_images + num_svgs) < 1)
+    num_images = len(XPath('//h:body//h:img | //h:body//svg:svg[not(ancestor::svg:svg)]')(root))
+    return (num_images == 1 and textlen <= 10) or (num_images == 0 and textlen <= 50)
 
 
 def add_dummy_title_page(container: Container, cover_image_name: str, mi: Metadata, kobo_js_name: str) -> str:
@@ -643,23 +639,19 @@ def unkepubify_path(path: str, outpath: str = '', max_workers: int = 0, allow_ov
     return outpath
 
 
-def check_if_css_needs_modification(extra_css: str) -> tuple[CSSStyleSheet | None, bool, bool]:
+def check_if_css_needs_modification(extra_css: str) -> tuple[Stylesheet | None, bool, bool]:
     remove_widows_and_orphans = remove_at_page_rules = False
     sheet = None
     if extra_css:
-        try:
-            sheet = css_parser().parseString(extra_css)
-        except Exception:
-            pass
-        else:
-            for rule in sheet.cssRules:
-                if rule.type == CSSRule.PAGE_RULE:
-                    remove_at_page_rules = True
-                elif rule.type == CSSRule.STYLE_RULE:
-                    if rule.style['widows'] or rule.style['orphans']:
-                        remove_widows_and_orphans = True
-                if remove_widows_and_orphans and remove_at_page_rules:
-                    break
+        sheet = parse_stylesheet(extra_css)
+        for rule in sheet.rules:
+            if isinstance(rule, PageRule):
+                remove_at_page_rules = True
+            elif isinstance(rule, StyleRule):
+                if rule.style.get_value('widows') or rule.style.get_value('orphans'):
+                    remove_widows_and_orphans = True
+            if remove_widows_and_orphans and remove_at_page_rules:
+                break
     return sheet, remove_widows_and_orphans, remove_at_page_rules
 
 

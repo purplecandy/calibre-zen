@@ -18,7 +18,7 @@ What formats does calibre support conversion to/from?
 calibre supports the conversion of many input formats to many output formats.
 It can convert every input format in the following list, to every output format.
 
-*Input Formats:* AZW, AZW3, AZW4, CBZ, CBR, CB7, CBC, CHM, DJVU, DOCX, EPUB, FB2, FBZ, HTML, HTMLZ, KEPUB, LIT, LRF, MOBI, ODT, PDF, PRC, PDB, PML, RB, RTF, SNB, TCR, TXT, TXTZ
+*Input Formats:* AZW, AZW3, AZW4, CBZ, CBR, CB7, CBC, CHM, DJVU, DOCX, EPUB, FB2, FBZ, HTML, HTMLZ, KEPUB, LIT, LRF, Markdown (MD, MARKDOWN), MOBI, ODT, PDF, PRC, PDB, PML, RB, RTF, SNB, TCR, Textile (TEXTILE), TXT, TXTZ
 
 *Output Formats:* AZW3, EPUB, DOCX, FB2, HTMLZ, KEPUB, OEB, LIT, LRF, MOBI, PDB, PMLZ, RB, PDF, RTF, SNB, TCR, TXT, TXTZ, ZIP
 
@@ -229,7 +229,8 @@ over the net. First perform the following steps in calibre
 
 The Content server allows you to read books directly in Safari itself. In
 addition, there are many apps for your iDevice that can connect to the calibre
-Content server. Examples include: Marvin, Mapleread and iBooks itself.
+Content server. Examples include: Marvin, Mapleread,
+`Sutra <https://sutra-reader.com/calibre-reader.html>`_ and iBooks itself.
 
 Using the Content server
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -263,6 +264,7 @@ Android: Some examples (in no particular order):
 `Moon+ <https://play.google.com/store/apps/details?id=com.flyersoft.moonreader&hl=en>`_,
 `Mantano <https://play.google.com/store/apps/details?id=com.mantano.reader.android.lite&hl=en>`_,
 `Aldiko <https://play.google.com/store/apps/details?id=com.aldiko.android&hl=en>`_,
+`Sutra <https://sutra-reader.com/calibre-reader.html>`_,
 `Kindle <https://play.google.com/store/apps/details?id=com.amazon.kindle&feature=related_apps>`_.
 
 .. _android_usb:
@@ -827,16 +829,6 @@ There can be several causes for this:
       Safe mode and see if it works. A known culprit is the `Sunshine
       <https://github.com/LizardByte/Sunshine>`__ screen sharing software.
 
-    * If you get an error about calibre not being able to open a file because it is in use by another program, do the following:
-
-       * Uninstall calibre
-       * Reboot your computer
-       * Re-install calibre. But do not start calibre from the installation wizard.
-       * Temporarily disable your antivirus program (disconnect from the Internet before doing so, to be safe)
-       * Look inside the folder you chose for your calibre library. If you see a file named metadata.db, delete it.
-       * Start calibre
-       * From now on you should be able to start calibre normally.
-
     * If you get an error about a Python function terminating unexpectedly after upgrading calibre, first uninstall calibre, then delete the folders (if they exist)
       :file:`C:\\Program Files\\Calibre` and :file:`C:\\Program Files\\Calibre2`. Now re-install and you should be fine.
     * If you get an error in the :guilabel:`Welcome wizard` on an initial run of calibre, try choosing a folder like :file:`C:\\library` as the calibre library (calibre sometimes
@@ -1136,6 +1128,6 @@ I leave figuring out the exact command line as an exercise for the reader.
 
 Finally, you can add downloaded news to the calibre library with::
 
-   /opt/calibre/calibredb add --with-library /path/to/library outfile.epub
+   /opt/calibre/calibredb add --with-library /path/to/library outputfile.epub
 
 Remember to read the :ref:`cli` section of the calibre User Manual to learn more about these, and other commands.

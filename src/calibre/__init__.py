@@ -9,7 +9,7 @@ import time
 import warnings
 from functools import lru_cache, partial
 from math import floor
-from typing import IO, TYPE_CHECKING, Any, TextIO, TypedDict, Unpack, cast, overload
+from typing import IO, TYPE_CHECKING, Any, Unpack, cast, overload
 
 from polyglot.builtins import hasenv
 
@@ -48,13 +48,8 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping
     from datetime import date
 
+    from calibre.type_hints import PrintKwargs
     from calibre.utils.browser import Browser
-
-    class PrintKwargs(TypedDict, total=False):
-        sep: str | None
-        end: str | None
-        file: TextIO | None
-        flush: bool
 
 
 _mt_inited = False
@@ -64,7 +59,12 @@ def _init_mimetypes() -> None:
     global _mt_inited
     import mimetypes
 
-    mimetypes.init([P('mime.types')])
+    # Always load the bundled mime.types first so that a stale user override
+    # in the config dir resources folder can add to or override, but never
+    # remove, the types calibre needs.
+    bundled = P('mime.types', allow_user_override=False)
+    user = P('mime.types')
+    mimetypes.init([bundled] if user == bundled else [bundled, user])
     _mt_inited = True
 
 
@@ -612,9 +612,9 @@ def human_readable(size: float, sep: str = ' ') -> str:
             divisor, suffix = (1 << (i * 10)), candidate
             break
     size = str(float(size) / divisor)  # ty: ignore[invalid-assignment]
-    if size.find('.') > -1:  # ty: ignore[unresolved-attribute]
-        size = size[: size.find('.') + 2]  # ty: ignore[not-subscriptable, unresolved-attribute]
-    size = size.removesuffix('.0')  # ty: ignore[unresolved-attribute]
+    if size.find('.') > -1:  # ty: ignore[missing-attribute]
+        size = size[: size.find('.') + 2]  # ty: ignore[not-subscriptable, missing-attribute]
+    size = size.removesuffix('.0')  # ty: ignore[missing-union-attribute]
     return size + sep + suffix
 
 

@@ -4,6 +4,7 @@
 import os
 import weakref
 from threading import Thread
+from typing import TYPE_CHECKING
 
 from qt.core import (
     QApplication,
@@ -31,18 +32,25 @@ from qt.core import (
 )
 
 from calibre import as_unicode, prints
+from calibre.db.constants import COVER_FILE_NAME
 from calibre.gui2 import open_local_file
 from calibre.gui2.dialogs.confirm_delete import confirm
 from calibre.library.check_library import CHECKS, CheckLibrary
 from calibre.utils.localization import _
 from calibre.utils.recycle_bin import delete_file, delete_tree
 
+if TYPE_CHECKING:
+    from qt.core import QCloseEvent
+
+    from calibre.db.cache import Cache
+    from calibre.db.legacy import LibraryDatabase
+
 
 class DBCheck(QDialog):  # {{{
     finished_vacuum = pyqtSignal()
     was_rejected = False
 
-    def __init__(self, parent, db) -> None:
+    def __init__(self, parent: QWidget | None, db: LibraryDatabase) -> None:
         QDialog.__init__(self, parent)
         self.vacuum_started = False
         self.finished_vacuum.connect(self.accept, type=Qt.ConnectionType.QueuedConnection)
@@ -119,7 +127,7 @@ class DBCheck(QDialog):  # {{{
         )
         t.start()
 
-    def vacuum(self, db, include_fts_db, include_notes_db, rebuild_annotations_fts) -> None:
+    def vacuum(self, db: Cache, include_fts_db: bool, include_notes_db: bool, rebuild_annotations_fts: bool) -> None:
         try:
             db.vacuum(include_fts_db, include_notes_db, rebuild_annotations_fts)
         except Exception as e:
@@ -128,14 +136,15 @@ class DBCheck(QDialog):  # {{{
             self.error = (as_unicode(e), traceback.format_exc())
         self.finished_vacuum.emit()
 
-    def reject(self):
+    def reject(self) -> None:
         self.was_rejected = True
         if self.vacuum_started:
             return
         return QDialog.reject(self)
 
-    def closeEvent(self, a0):
+    def closeEvent(self, a0: QCloseEvent | None) -> None:
         if self.vacuum_started:
+            assert a0 is not None
             a0.ignore()
             return
         return super().closeEvent(a0)
@@ -152,7 +161,7 @@ class DBCheck(QDialog):  # {{{
 class TextWithButtonWidget(QWidget):
     button_icon = None
 
-    def __init__(self, library_path, text, item_path) -> None:
+    def __init__(self, library_path: str, text: str, item_path: str) -> None:
         QWidget.__init__(self)
         if self.button_icon is None:
             self.button_icon = QIcon.ic('document_open.png')
@@ -183,7 +192,7 @@ class CheckLibraryDialog(QDialog):
     is_deletable = 1
     is_fixable = 2
 
-    def __init__(self, parent, db) -> None:
+    def __init__(self, parent: QWidget | None, db: LibraryDatabase) -> None:
         QDialog.__init__(self, parent)
         self.db = db
 
@@ -240,6 +249,12 @@ class CheckLibraryDialog(QDialog):
         missing.</li>
         <li><b>Cover files not in database</b>: These are books that have
         cover files but are marked as not having covers in the database.</li>
+        <li><b>Malformed formats</b>: These are book format files whose names
+        differ only in capitalization from the names recorded in the
+        database.</li>
+        <li><b>Malformed book paths</b>: These are book folders that have a
+        recognized book id, but are not at the location recorded in the
+        database, and that location does not exist.</li>
         <li><b>Folder raising exception</b>: These represent folders in the
         calibre library that could not be processed/understood by this
         tool.</li>
@@ -251,8 +266,8 @@ class CheckLibraryDialog(QDialog):
         have no entries in the database. Check the box next to the item you want
         to delete. Use with caution.</p>
 
-        <p><i>Fix marked</i> is applicable only to covers and missing formats
-        (the three lines marked 'fixable'). In the case of missing cover files,
+        <p><i>Fix marked</i> is applicable only to the lines marked
+        'fixable'. In the case of missing cover files,
         checking the fixable box and pushing this button will tell calibre that
         there is no cover for all of the books listed. Use this option if you
         are not going to restore the covers from a backup. In the case of extra
@@ -261,7 +276,12 @@ class CheckLibraryDialog(QDialog):
         listed. Use this when you are not going to delete the file(s). In the
         case of missing formats, checking the fixable box and pushing this
         button will tell calibre that the formats are really gone. Use this if
-        you are not going to restore the formats from a backup.</p>
+        you are not going to restore the formats from a backup. In the case
+        of malformed formats, checking the fixable box and pushing this button
+        will rename the format files to the names recorded in the database.
+        In the case of malformed book paths, checking the fixable box and
+        pushing this button will move the book folders to the locations
+        recorded in the database.</p>
 
         ''')
         )
@@ -313,8 +333,9 @@ class CheckLibraryDialog(QDialog):
         self.name_ignores = QLineEdit()
         self.name_ignores.setText(db.new_api.pref('check_library_ignore_names', ''))
         tt_ext = '<br><br>' + _(
-            'Note: ignoring folders or files inside a book folder can lead to data loss. Ignored '
-            "folders and files will be lost if you change the book's title or author(s)."
+            'Note: these only control what is reported by this check. Files and folders placed'
+            ' directly in book folders are not managed by calibre and are not guaranteed to be'
+            " preserved. Use the book's data folder for additional files and keep a backup."
         )
         self.name_ignores.setToolTip(
             '<p>'
@@ -352,7 +373,7 @@ class CheckLibraryDialog(QDialog):
         self.db.new_api.set_pref('check_library_ignore_names', str(self.name_ignores.text()))
         QDialog.accept(self)
 
-    def box_to_list(self, txt):
+    def box_to_list(self, txt: str) -> list[str]:
         return [f.strip() for f in txt.split(',') if f.strip()]
 
     def run_the_check(self) -> None:
@@ -361,7 +382,7 @@ class CheckLibraryDialog(QDialog):
 
         plaintext = []
 
-        def builder(tree, checker, check) -> None:
+        def builder(tree: QTreeWidget, checker: CheckLibrary, check: tuple[str, str, bool, bool]) -> None:
             attr, h, checkable, fixable = check
             list_ = getattr(checker, attr, None)
             if list_ is None:
@@ -422,12 +443,12 @@ class CheckLibraryDialog(QDialog):
         self.fix_button.setEnabled(False)
         self.text_results = '\n'.join(plaintext)
 
-    def item_expanded_or_collapsed(self, item) -> None:
+    def item_expanded_or_collapsed(self, item: QTreeWidgetItem) -> None:
         self.log.resizeColumnToContents(0)
         self.log.resizeColumnToContents(1)
 
-    def item_changed(self, item, column) -> None:
-        def set_delete_boxes(node, col, to_what) -> None:
+    def item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        def set_delete_boxes(node: QTreeWidgetItem, col: int, to_what: bool | Qt.CheckState) -> None:
             if isinstance(to_what, bool):
                 to_what = Qt.CheckState.Checked if to_what else Qt.CheckState.Unchecked
             self.log.blockSignals(True)
@@ -437,7 +458,7 @@ class CheckLibraryDialog(QDialog):
                 node.child(i).setCheckState(2, to_what)
             self.log.blockSignals(False)
 
-        def is_child_delete_checked(node):
+        def is_child_delete_checked(node: QTreeWidgetItem) -> tuple[bool, bool]:
             checked = False
             all_checked = True
             for i in range(node.childCount()):
@@ -545,7 +566,10 @@ class CheckLibraryDialog(QDialog):
         for i in range(child_count):
             item = tl.child(i)
             id = int(item.data(0, Qt.ItemDataRole.UserRole))
-            self.db.set_has_cover(id, False)
+            # Only clear the cover flag if the cover file is really gone
+            cpath = os.path.join(self.db.library_path, self.db.path(id, index_is_id=True), COVER_FILE_NAME)
+            if not os.path.exists(cpath):
+                self.db.set_has_cover(id, False)
 
     def fix_extra_covers(self) -> None:
         tl = self.top_level_items['extra_covers']

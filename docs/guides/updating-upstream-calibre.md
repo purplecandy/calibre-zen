@@ -78,11 +78,11 @@ hdiutil detach -quiet "$runtime_dir/mount"
 rm -r "$runtime_dir"
 ```
 
-Run the lint and format checks with the Ruff version pinned in `.github/workflows/zen-ci.yml`. At the time of this guide, it is 0.16.8:
+Run the lint and format checks with the Ruff version pinned in `.github/workflows/zen-ci.yml`. At the time of this guide, it is 0.17.7:
 
 ```sh
-uvx ruff@0.16.8 check .
-uvx ruff@0.16.8 format --check --diff src/calibre_zen packaging
+uvx ruff@0.17.7 check .
+uvx ruff@0.17.7 format --check --diff src/calibre_zen packaging
 ```
 
 If `git diff --check` reports whitespace introduced by the upstream tag, inspect the file before changing it. The 9.15.0 merge had trailing whitespace in upstream's `local-agent.md`; it was left as upstream shipped it.

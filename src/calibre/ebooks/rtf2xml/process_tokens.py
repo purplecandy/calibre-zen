@@ -209,6 +209,7 @@ class ProcessTokens:
             'dn': ('ci', 'font-down_', self.divide_by_2),
             'embo': ('ci', 'emboss____', self.bool_st_func),
             'f': ('ci', 'font-style', self.default_func),
+            'fcharset': ('ci', 'font-chset', self.default_func),
             'fs': ('ci', 'font-size_', self.divide_by_2),
             'green': ('ci', 'green_____', self.color_func),
             'i': ('ci', 'italics___', self.bool_st_func),
@@ -761,15 +762,6 @@ class ProcessTokens:
                 raise self.__bug_handler
             return token, 0
         return first, second
-
-    def convert_to_hex(self, number: str | int) -> str:
-        """Convert a string to uppercase hexadecimal"""
-        num = int(number)
-        try:
-            hex_num = f'{num:X}'
-            return hex_num
-        except Exception:
-            raise self.__bug_handler
 
     def process_cw(self, token: str) -> str | None:
         """Change the value of the control word by determining what dictionary

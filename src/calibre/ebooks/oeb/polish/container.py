@@ -3,7 +3,6 @@
 
 import errno
 import hashlib
-import logging
 import os
 import re
 import shutil
@@ -17,7 +16,9 @@ from math import floor
 from typing import IO, TYPE_CHECKING, NotRequired, Protocol, TypedDict, TypeGuard, cast, overload
 from urllib.parse import urlparse
 
-from css_parser import getUrls, replaceUrls
+from kgcss import DeclarationBlock, SerializeOptions, Stylesheet, iter_urls, replace_urls
+from kgcss import compat as css_compat
+from kgcss import serialize as serialize_css
 from lxml import etree
 
 from calibre import CurrentDir, walk
@@ -34,10 +35,12 @@ from calibre.ebooks.mobi import MobiError
 from calibre.ebooks.mobi.reader.headers import MetadataHeader
 from calibre.ebooks.oeb.base import (
     DC11_NS,
+    EPUB,
     OEB_DOCS,
     OEB_STYLES,
     OPF,
     OPF2_NS,
+    SVG_MIME,
     Manifest,
     itercsslinks,
     iterlinks,
@@ -65,7 +68,6 @@ if TYPE_CHECKING:
     from collections.abc import Container as AbstractContainer
     from typing import Literal
 
-    from css_parser.css import CSSStyleDeclaration, CSSStyleSheet
     from lxml.etree import _Element
 
     from calibre.ebooks.metadata.book.base import Metadata
@@ -74,8 +76,11 @@ if TYPE_CHECKING:
     from calibre.utils.logging import Log
 
 #: The type of objects returned by :meth:`Container.parsed`: an lxml element
-#: for HTML/XML, a css_parser stylesheet for CSS and raw bytes for everything else
-type ParsedObject = _Element | CSSStyleSheet | bytes
+#: for HTML/XML, a kgcss stylesheet for CSS and raw bytes for everything else
+type ParsedObject = _Element | Stylesheet | bytes
+#: What :meth:`Container.parsed` returns: as ParsedObject, with a css_parser-style
+#: view of the kgcss stylesheet for CSS, for plugins written for css_parser
+type PublicParsedObject = _Element | css_compat.CSSStyleSheet | bytes
 
 
 class LinkReplacerType(Protocol):
@@ -173,6 +178,20 @@ def href_to_name(href: str | None, root: str, base: str | None = None) -> str | 
         return None
 
 
+SMIL_MIME = 'application/smil+xml'
+
+
+def iter_smil_links(root: etree._Element) -> Iterator[tuple[etree._Element, str, str]]:
+    """Iterate over the links in an EPUB 3 media overlay (SMIL) document,
+    yielding (element, attribute name, link). These are the src attributes of
+    the text and audio elements and the epub:textref attributes."""
+    textref = EPUB('textref')
+    for elem in root.iter('*'):
+        for attr in ('src', textref):
+            if link := elem.get(attr):
+                yield elem, attr, link
+
+
 def seconds_to_timestamp(duration: float) -> str:
     seconds = floor(duration)
     float_part = duration - seconds
@@ -198,6 +217,8 @@ class ContainerBase:  # {{{
 
     def __init__(self, log: Log | None = default_log) -> None:
         self.log: Log = log or default_log
+        #: How stylesheets are written, for example with the indent the user prefers
+        self.css_serialize_options = SerializeOptions()
         self.parsed_cache: dict[str, ParsedObject] = {}
         self.mime_map: dict[str, str] = {}
         self.encoding_map: dict[str, str | None] = {}
@@ -241,21 +262,62 @@ class ContainerBase:  # {{{
             except NotHTML:
                 return self.parse_xml(data)
 
+    def parsed_object(self, name: str) -> ParsedObject:
+        "Return the parsed representation of the file specified by name, see :meth:`Container.parsed_object`"
+        raise NotImplementedError('Must be implemented by sub-classes')
+
+    def parsed(self, name: str) -> PublicParsedObject:
+        """Return a parsed representation of the file specified by name. For
+        HTML and XML files an lxml tree is returned. For CSS files a
+        css_parser-style stylesheet is returned, a view of the kgcss stylesheet
+        that :meth:`parsed_stylesheet` returns (see :mod:`kgcss.compat`).
+        Note that parsed objects are cached for performance. If you make any
+        changes to the parsed object, you must call :meth:`dirty` so that the
+        container knows to update the cache. See also :meth:`replace`."""
+        ans = self.parsed_object(name)
+        if isinstance(ans, Stylesheet):
+            return css_compat.wrap(ans)
+        return ans
+
+    def parsed_stylesheet(self, name: str) -> Stylesheet:
+        """Return the kgcss stylesheet for the CSS file specified by name. See
+        :meth:`parsed`."""
+        ans = self.parsed_object(name)
+        if not isinstance(ans, Stylesheet):
+            raise TypeError(f'{name} is not a stylesheet')
+        return ans
+
+    def parse_stylesheet(self, data: str | bytes | None, fname: str = '<string>') -> Stylesheet:
+        "Parse CSS into a kgcss stylesheet. @import rules are not loaded."
+        return parse_css(data, fname=fname, decode=self.decode, css_preprocessor=(None if self.tweak_mode else self.css_preprocessor))
+
+    def stylesheet_text(self, sheet: Stylesheet) -> str:
+        "The CSS of a stylesheet, written with :attr:`css_serialize_options`"
+        return serialize_css(sheet, self.css_serialize_options)
+
+    def parse_style(self, data: str | bytes | None) -> DeclarationBlock:
+        "Parse the contents of a style attribute into a kgcss declaration block."
+        return parse_css(data, is_declaration=True, decode=self.decode, css_preprocessor=(None if self.tweak_mode else self.css_preprocessor))
+
     @overload
-    def parse_css(self, data: str | bytes | None, fname: str = '<string>', is_declaration: Literal[False] = False) -> CSSStyleSheet: ...
+    def parse_css(self, data: str | bytes | None, fname: str = '<string>', is_declaration: Literal[False] = False) -> css_compat.CSSStyleSheet: ...
     @overload
-    def parse_css(self, data: str | bytes | None, fname: str = '<string>', *, is_declaration: Literal[True]) -> CSSStyleDeclaration: ...
+    def parse_css(self, data: str | bytes | None, fname: str = '<string>', *, is_declaration: Literal[True]) -> css_compat.CSSStyleDeclaration: ...
     @overload
-    def parse_css(self, data: str | bytes | None, fname: str = '<string>', is_declaration: bool = False) -> CSSStyleSheet | CSSStyleDeclaration: ...
-    def parse_css(self, data: str | bytes | None, fname: str = '<string>', is_declaration: bool = False) -> CSSStyleSheet | CSSStyleDeclaration:
-        return parse_css(
-            data,
-            fname=fname,
-            is_declaration=is_declaration,
-            decode=self.decode,
-            log_level=logging.WARNING,
-            css_preprocessor=(None if self.tweak_mode else self.css_preprocessor),
-        )
+    def parse_css(
+        self, data: str | bytes | None, fname: str = '<string>', is_declaration: bool = False
+    ) -> css_compat.CSSStyleSheet | css_compat.CSSStyleDeclaration: ...
+    def parse_css(
+        self, data: str | bytes | None, fname: str = '<string>', is_declaration: bool = False
+    ) -> css_compat.CSSStyleSheet | css_compat.CSSStyleDeclaration:
+        """
+        Parse CSS, returning css_parser-style objects, which are views of kgcss
+        objects (see :mod:`kgcss.compat`), for plugins written for css_parser.
+        calibre's own code uses :meth:`parse_stylesheet` and :meth:`parse_style`.
+        """
+        if is_declaration:
+            return css_compat.wrap(self.parse_style(data))
+        return css_compat.wrap(self.parse_stylesheet(data, fname))
 
 
 # }}}
@@ -297,6 +359,8 @@ class Container(ContainerBase):  # {{{
     opf_name: str
     #: The absolute path to the folder containing the OPF file
     opf_dir: str
+    #: The path to the book file, implemented by the sub-classes that represent books
+    path_to_ebook: str
 
     @property
     def book_type_for_display(self) -> str:
@@ -416,7 +480,7 @@ class Container(ContainerBase):  # {{{
     def make_name_unique(self, name: str) -> str:
         """Ensure that `name` does not already exist in this book. If it does, return a modified version that does not exist."""
         counter = count()
-        while self.has_name_case_insensitive(name) or self.manifest_has_name(name):
+        while self.has_name_case_insensitive(name) or self.manifest_has_name(name) or self.exists(name):
             c = next(counter) + 1
             base, ext = name.rpartition('.')[::2]
             if c > 1:
@@ -529,7 +593,11 @@ class Container(ContainerBase):  # {{{
         In HTML files, attributes that refer to elements in the same file by
         id, such as aria-labelledby, are also replaced. Each id is passed to
         replace_func as a URL of the form #id with file_type set to 'idref'
-        and is replaced only if replace_func returns a URL of the same form."""
+        and is replaced only if replace_func returns a URL of the same form.
+
+        Links in SVG images, such as the href of <image> elements, are
+        replaced with file_type set to 'svg'. Links in EPUB 3 media overlays
+        are replaced with file_type set to 'smil'."""
         media_type = self.mime_map.get(name, guess_type(name))
         if name == self.opf_name:
             replace_func.file_type = 'opf'
@@ -551,7 +619,17 @@ class Container(ContainerBase):  # {{{
             rewrite_idrefs(root, replace_idref)
         elif media_type.lower() in OEB_STYLES:
             replace_func.file_type = 'style'
-            replaceUrls(self.parsed(name), replace_func)
+            replace_urls(self.parsed_stylesheet(name), replace_func)
+        elif media_type.lower() == SVG_MIME:
+            replace_func.file_type = 'svg'
+            if (root := self.parsed_svg(name)) is not None:
+                rewrite_links(root, replace_func)
+        elif media_type.lower() == SMIL_MIME:
+            replace_func.file_type = 'smil'
+            root = self.parsed(name)
+            assert isinstance(root, etree._Element)
+            for elem, attr, link in iter_smil_links(root):
+                elem.set(attr, replace_func(link))
         elif media_type.lower() == guess_type('toc.ncx'):
             replace_func.file_type = 'ncx'
             root = self.parsed(name)
@@ -572,9 +650,15 @@ class Container(ContainerBase):  # {{{
     def iterlinks(self, name: str, get_line_numbers: bool = True) -> Iterator[tuple[str | None, int | None, int] | str | None]:
         """Iterate over all links in name. If get_line_numbers is True the
         yields results of the form (link, line_number, offset). Where
-        line_number is the line_number at which the link occurs and offset is
-        the number of characters from the start of the line. Note that offset
-        could actually encompass several lines if not zero."""
+        line_number is the line_number at which the link occurs. The meaning of
+        offset depends on the file type and link syntax. For stylesheets, it is
+        the number of characters from the start of the line. For links in
+        (X)HTML attributes, such as href, and in the OPF, NCX and SMIL files, it
+        is always zero, regardless of the position of the link in the line. For
+        links in srcset attributes and in CSS inside (X)HTML, it is the number
+        of characters from the start of the attribute value or element text,
+        which could encompass several lines. So do not use it as a column
+        number in the source."""
         media_type = self.mime_map.get(name, guess_type(name))
         if name == self.opf_name:
             for elem in self.opf_xpath('//*[@href]'):
@@ -584,6 +668,10 @@ class Container(ContainerBase):  # {{{
             assert isinstance(root, etree._Element)
             for el, attr, link, pos in iterlinks(root):
                 yield (link, el.sourceline, pos) if get_line_numbers else link
+        elif media_type.lower() == SVG_MIME:
+            if (root := self.parsed_svg(name)) is not None:
+                for el, attr, link, pos in iterlinks(root):
+                    yield (link, el.sourceline, pos) if get_line_numbers else link
         elif media_type.lower() in OEB_STYLES:
             if get_line_numbers:
                 with self.open(name, 'rb') as f:
@@ -595,8 +683,12 @@ class Container(ContainerBase):  # {{{
                             lnum, col = position(offset)
                             yield link, lnum, col
             else:
-                for link in getUrls(self.parsed(name)):
-                    yield link
+                yield from iter_urls(self.parsed_stylesheet(name))
+        elif media_type.lower() == SMIL_MIME:
+            root = self.parsed(name)
+            assert isinstance(root, etree._Element)
+            for elem, attr, link in iter_smil_links(root):
+                yield (link, elem.sourceline, 0) if get_line_numbers else link
         elif media_type.lower() == guess_type('toc.ncx'):
             root = self.parsed(name)
             assert isinstance(root, etree._Element)
@@ -708,7 +800,7 @@ class Container(ContainerBase):  # {{{
         elif mime[-4:] in {'+xml', '/xml'}:
             return self.parse_xml(data)
         elif mime in OEB_STYLES:
-            return self.parse_css(data, self.relpath(path))
+            return self.parse_stylesheet(data, self.relpath(path))
         return data
 
     @overload
@@ -719,7 +811,10 @@ class Container(ContainerBase):  # {{{
         """
         Return the raw data corresponding to the file specified by name
 
-        :param decode: If True and the file has a text based MIME type, decode it and return a unicode object instead of raw bytes.
+        :param decode: If True and the file is an HTML file, a stylesheet, plain text (:code:`text/plain`) or
+            XML (a MIME type ending in :code:`+xml` or :code:`/xml`), decode it and return a unicode object instead of raw bytes.
+            Other files, including other text based MIME types such as :code:`text/javascript` and :code:`text/csv`, are
+            always returned as bytes.
         :param normalize_to_nfc: If True the returned unicode object is normalized to the NFC normal form as is required for the EPUB and AZW3 file formats.
         """
         with self.open(name) as nf:
@@ -729,9 +824,24 @@ class Container(ContainerBase):  # {{{
             return self.decode(ans, normalize_to_nfc=normalize_to_nfc)
         return ans
 
-    def parsed(self, name: str) -> ParsedObject:
+    def parsed_svg(self, name: str) -> _Element | None:
+        """Return the parsed lxml tree for the SVG image specified by name or
+        None, after logging a warning, if it cannot be parsed. Useful for
+        processing links in SVG images, where a broken image should not
+        prevent processing of the rest of the book."""
+        try:
+            root = self.parsed(name)
+        except etree.XMLSyntaxError as err:
+            self.log.warn(f'Failed to parse the SVG image {name} with error: {err}')
+            return None
+        if not isinstance(root, etree._Element):
+            self.log.warn(f'The SVG image {name} is empty')
+            return None
+        return root
+
+    def parsed_object(self, name: str) -> ParsedObject:
         """Return a parsed representation of the file specified by name. For
-        HTML and XML files an lxml tree is returned. For CSS files a css_parser
+        HTML and XML files an lxml tree is returned. For CSS files a kgcss
         stylesheet is returned. Note that parsed objects are cached for
         performance. If you make any changes to the parsed object, you must
         call :meth:`dirty` so that the container knows to update the cache. See also :meth:`replace`."""
@@ -744,12 +854,14 @@ class Container(ContainerBase):  # {{{
             self.encoding_map[name] = self.used_encoding
         return ans
 
-    def replace(self, name: str, obj: ParsedObject) -> None:
+    def replace(self, name: str, obj: ParsedObject | css_compat.CSSStyleSheet) -> None:
         """
         Replace the parsed object corresponding to name with obj, which must be
-        a similar object, i.e. an lxml tree for HTML/XML or a css_parser
-        stylesheet for a CSS file.
+        a similar object, i.e. an lxml tree for HTML/XML or a kgcss stylesheet,
+        or a css_parser-style view of one, for a CSS file.
         """
+        if isinstance(obj, css_compat.CSSStyleSheet):
+            obj = css_compat.unwrap(obj)
         self.parsed_cache[name] = obj
         self.dirty(name)
 
@@ -874,6 +986,7 @@ class Container(ContainerBase):  # {{{
             if name == iname:
                 props = frozenset((item.get('properties') or '').split()) | uproperties
                 item.set('properties', ' '.join(props))
+                self.dirty(self.opf_name)
                 return True
         return False
 
@@ -888,7 +1001,10 @@ class Container(ContainerBase):  # {{{
     def spine_iter(self) -> Iterator[tuple[_Element, str, bool]]:
         """An iterator that yields item, name is_linear for every item in the
         books' spine. item is the lxml element, name is the canonical file name
-        and is_linear is True if the item is linear. See also: :attr:`spine_names` and :attr:`spine_items`."""
+        and is_linear is True if the item is linear. Linear items are yielded first, followed by non-linear items, each in their
+        order in the spine, so the position of an item may differ from its position in the OPF. To get the
+        items in OPF order, iterate over :code:`container.opf_xpath('//opf:spine/opf:itemref[@idref]')` and use
+        :attr:`manifest_id_map` to get the names. See also: :attr:`spine_names` and :attr:`spine_items`."""
         manifest_id_map = self.manifest_id_map
         non_linear = []
         for item in self.opf_xpath('//opf:spine/opf:itemref[@idref]'):
@@ -914,27 +1030,45 @@ class Container(ContainerBase):  # {{{
     @property
     def spine_names(self) -> Iterator[tuple[str, bool]]:
         """An iterator yielding name and is_linear for every item in the
-        books' spine. See also: :attr:`spine_iter` and :attr:`spine_items`."""
+        books' spine. Linear items are yielded first, followed by non-linear items, each in their
+        order in the spine, so the position of an item may differ from its position in the OPF. To get the
+        items in OPF order, iterate over :code:`container.opf_xpath('//opf:spine/opf:itemref[@idref]')` and use
+        :attr:`manifest_id_map` to get the names. See also: :attr:`spine_iter` and :attr:`spine_items`."""
         for item, name, linear in self.spine_iter:
             yield name, linear
 
     @property
     def spine_items(self) -> Iterator[str]:
         """An iterator yielding the path for every item in the
-        books' spine. See also: :attr:`spine_iter` and :attr:`spine_items`."""
+        books' spine. Linear items are yielded first, followed by non-linear items, each in their
+        order in the spine, so the position of an item may differ from its position in the OPF. To get the
+        items in OPF order, iterate over :code:`container.opf_xpath('//opf:spine/opf:itemref[@idref]')` and use
+        :attr:`manifest_id_map` to get the names. See also: :attr:`spine_iter` and :attr:`spine_names`."""
         for name, linear in self.spine_names:
             yield self.name_path_map[name]
 
     def remove_from_spine(self, spine_items: Iterable[tuple[str, bool]], remove_if_no_longer_in_spine: bool = True) -> None:
         """
-        Remove the specified items (by canonical name) from the spine. If ``remove_if_no_longer_in_spine``
-        is True, the items are also deleted from the book, not just from the spine.
+        Remove the specified items from the spine. ``spine_items`` must be an
+        iterable of ``(name, remove)`` pairs, in the same order as the items in
+        the current spine, as returned by :attr:`spine_names`, where ``name``
+        is the canonical name of the item and ``remove`` is True if the item
+        should be removed. Items are matched by position, so a pair whose
+        name does not match the spine item at the same position is ignored. If
+        ``remove_if_no_longer_in_spine`` is True, the items are also deleted
+        from the book, not just from the spine. For example, to remove only
+        :file:`second.xhtml` from the spine, while keeping the file in the book::
+
+            flags = [(name, name == 'second.xhtml') for name, linear in container.spine_names]
+            container.remove_from_spine(flags, remove_if_no_longer_in_spine=False)
         """
         nixed: set[str] = set()
         for (name, remove), (item, xname, linear) in zip(spine_items, self.spine_iter):
             if remove and name == xname:
                 self.remove_from_xml(item)
                 nixed.add(name)
+        if nixed:
+            self.dirty(self.opf_name)
         if remove_if_no_longer_in_spine:
             # Remove from the book if no longer in spine
             nixed -= {name for name, linear in self.spine_names}
@@ -947,16 +1081,19 @@ class Container(ContainerBase):  # {{{
         present in the manifest."""
         imap = self.manifest_id_map
         imap = {name: item_id for item_id, name in imap.items()}
+        # Resolve all names before changing the spine, so that passing in
+        # spine_names works and an invalid name leaves the spine unchanged
+        new_items = [(imap[name], linear) for name, linear in spine_items]
         items = [item for item, name, linear in self.spine_iter]
         tail, last_tail = (items[0].tail, items[-1].tail) if items else ('\n    ', '\n  ')
         for i in items:
             self.remove_from_xml(i)
         spine = self.opf_xpath('//opf:spine')[0]
         spine.text = tail
-        for name, linear in spine_items:
+        for item_id, linear in new_items:
             i = spine.makeelement('{{{}}}itemref'.format(OPF_NAMESPACES['opf']), nsmap={'opf': OPF_NAMESPACES['opf']})
             i.tail = tail
-            i.set('idref', imap[name])
+            i.set('idref', item_id)
             spine.append(i)
             if not linear:
                 i.set('linear', 'no')
@@ -971,14 +1108,38 @@ class Container(ContainerBase):  # {{{
         any internal caches.
         """
         removed: set[str] = set()
+        removed_fallbacks: dict[str, str | None] = {}
         for elem in self.opf_xpath('//opf:manifest/opf:item[@href]'):
             if self.href_to_name(elem.get('href'), self.opf_name) == name:
                 id_ = elem.get('id', None)
                 if id_ is not None:
                     removed.add(id_)
+                    removed_fallbacks[id_] = elem.get('fallback')
                 self.remove_from_xml(elem)
                 self.dirty(self.opf_name)
         if removed:
+            # Items that use the removed item as a fallback use its fallback instead, if any
+            for item in self.opf_xpath('//opf:manifest/opf:item[@fallback]'):
+                fallback: str | None = item.get('fallback')
+                seen: set[str] = set()
+                while fallback in removed and fallback not in seen:
+                    seen.add(fallback)
+                    fallback = removed_fallbacks.get(fallback)
+                if fallback in removed:
+                    fallback = None
+                if fallback != item.get('fallback'):
+                    if fallback:
+                        item.set('fallback', fallback)
+                    else:
+                        del item.attrib['fallback']
+                    self.dirty(self.opf_name)
+
+            # Items that use the removed item as their media overlay
+            for item in self.opf_xpath('//opf:manifest/opf:item[@media-overlay]'):
+                if item.get('media-overlay') in removed:
+                    del item.attrib['media-overlay']
+                    self.dirty(self.opf_name)
+
             for spine in self.opf_xpath('//opf:spine'):
                 tocref = spine.attrib.get('toc', None)
                 if tocref and tocref in removed:
@@ -1073,7 +1234,11 @@ class Container(ContainerBase):  # {{{
     def generate_item(self, name: str, id_prefix: str | None = None, media_type: str | None = None, unique_href: bool = True) -> _Element:
         """Add an item to the manifest with href derived from the given
         name. Ensures uniqueness of href and id automatically. Returns
-        generated item."""
+        generated item. An empty file is created for the item, replacing any
+        existing file with the same name when ``unique_href`` is False, so write
+        the contents of the file only after calling this method, using the name
+        of the returned item. To add a file along with its contents, use
+        :meth:`add_file` instead."""
         id_prefix = id_prefix or 'id'
         media_type = media_type or self.guess_type(name)
         if unique_href:
@@ -1133,9 +1298,11 @@ class Container(ContainerBase):  # {{{
 
     def serialize_item(self, name: str) -> bytes:
         """Convert a parsed object (identified by canonical name) into a bytestring. See :meth:`parsed`."""
-        data = root = self.parsed(name)
+        data = root = self.parsed_object(name)
         if name == self.opf_name:
             self.format_opf()
+        if isinstance(data, Stylesheet):
+            return data.encode(self.css_serialize_options) + b'\n'
         data = serialize(data, self.mime_map[name], pretty_print=name in self.pretty_print)
         if name == self.opf_name and isinstance(root, etree._Element) and root.nsmap.get(None) == OPF2_NS:
             # Needed as I can't get lxml to output opf:role and
@@ -1200,7 +1367,7 @@ class Container(ContainerBase):  # {{{
         """
         Commit all dirtied parsed objects to the filesystem and write out the e-book file at outpath.
 
-        :param output: The path to write the saved e-book file to. If None, the path of the original book file is used.
+        :param outpath: The path to write the saved e-book file to. If None, the path of the original book file is used.
         :param keep_parsed: If True the parsed representations of committed items are kept in the cache.
         """
         for name in tuple(self.dirtied):
@@ -1480,7 +1647,7 @@ class EpubContainer(Container):
                     scheme = item.get(xkey)
             if (scheme and scheme.lower() == 'uuid') or (item.text and item.text.startswith('urn:uuid:')):
                 try:
-                    key = item.text.rpartition(':')[-1]  # ty: ignore[unresolved-attribute] a None text is handled by the except clause
+                    key = item.text.rpartition(':')[-1]  # ty: ignore[missing-union-attribute] a None text is handled by the except clause
                     key = uuid.UUID(key).bytes
                 except Exception:
                     if self.log is not None:
@@ -1627,14 +1794,20 @@ def do_explode(path: str, dest: str) -> tuple[str, list[str]]:
 
 
 def opf_to_azw3(opf: str, outpath: str, container: Container) -> None:
+    from kgcss import parse_stylesheet
+
     from calibre.ebooks.conversion.plumber import Plumber, create_oebbook
     from calibre.ebooks.mobi.tweak import set_cover
+    from calibre.ebooks.oeb.base import _css_logger
 
     class Item(Manifest.Item):
-        def _parse_css(self, data: str | bytes) -> CSSStyleSheet:
-            # The default CSS parser used by oeb.base inserts the h namespace
-            # and resolves all @import rules. We don't want that.
-            return container.parse_css(data)
+        def _parse_css(self, data: str | bytes) -> Stylesheet:
+            # The default CSS parser used by oeb.base resolves all @import
+            # rules and removes @page rules. We don't want that.
+            text = data if isinstance(data, str) else container.decode(data)
+            if not container.tweak_mode:
+                text = container.css_preprocessor(text)
+            return parse_stylesheet(text, log=_css_logger)
 
     def specialize(oeb: OEBBook) -> None:
         oeb.manifest.Item = Item  # ty: ignore[invalid-assignment] Manifest.Item is designed to be overridden per instance

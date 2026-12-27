@@ -9,7 +9,7 @@ from calibre import prepare_string_for_xml as xml
 from calibre.ebooks.oeb.base import DC, DC11_NS, OPF, OPF2_NS, XHTML_MIME
 from calibre.ebooks.oeb.polish.check.base import WARN, BaseError
 from calibre.ebooks.oeb.polish.toc import find_existing_nav_toc, parse_nav
-from calibre.ebooks.oeb.polish.utils import guess_type
+from calibre.ebooks.oeb.polish.utils import case_mismatched_name, guess_type
 from calibre.utils.localization import _
 
 if TYPE_CHECKING:
@@ -284,15 +284,22 @@ class BadSpineMime(BaseError):
             ' If it is not-HTML you should consider replacing it with an HTML item, as it'
             ' is unlikely to work in most readers.'
         ).format(name, mt, XHTML_MIME)
+        self.file_name = name
         if iid is not None:
             self.INDIVIDUAL_FIX = _('Change the media-type to %s') % XHTML_MIME
-            self.iid = iid
 
     def __call__(self, container: Container) -> bool:
-        container.opf_xpath(f'/opf:package/opf:manifest/opf:item[@id={self.iid!r}]')[0].set('media-type', XHTML_MIME)
-        container.dirty(container.opf_name)
-        container.refresh_mime_map()
-        return True
+        # The manifest item is found by its href rather than its id, as an
+        # earlier fix, such as for invalid ids, may have changed the id
+        changed = False
+        for item in container.opf_xpath('/opf:package/opf:manifest/opf:item[@href]'):
+            if container.href_to_name(item.get('href'), container.opf_name) == self.file_name:
+                item.set('media-type', XHTML_MIME)
+                changed = True
+        if changed:
+            container.dirty(container.opf_name)
+            container.refresh_mime_map()
+        return changed
 
 
 def check_opf(container: Container) -> list[BaseError]:
@@ -329,7 +336,8 @@ def check_opf(container: Container) -> list[BaseError]:
             errors.append(NoHref(container.opf_name, item.get('id', None), item.sourceline))
         else:
             hname = container.href_to_name(href, container.opf_name)
-            if not hname or not container.exists(hname):
+            # Case mismatches are reported, with a fix, by check_links()
+            if not hname or (not container.exists(hname) and case_mismatched_name(container, hname) is None):
                 errors.append(MissingHref(container.opf_name, href, item.sourceline))
             if href in seen:
                 if href not in dups:

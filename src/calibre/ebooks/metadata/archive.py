@@ -132,7 +132,7 @@ class SevenZip:
             def __init__(self) -> None:
                 self.buffers: dict[str, io.BytesIO] = {}
 
-            def create(self, filename: str) -> io.BytesIO:  # ty: ignore[invalid-method-override] BytesIO is duck type compatible with Py7zIO
+            def create(self, filename: str) -> io.BytesIO:  # ty: ignore[incompatible-method-override] BytesIO is duck type compatible with Py7zIO
                 # Create an in-memory BytesIO stream for the file
                 self.buffers[filename] = io.BytesIO()
                 return self.buffers[filename]
@@ -349,7 +349,7 @@ def get_comic_images(path: str, tdir: str, first: int = 1, last: int = 0) -> int
                 if fname in all_pages:
                     ext = os.path.splitext(fname)[1]
                     num = all_pages[fname]
-                    current = open(os.path.join(tdir, make_filename(num, ext)), 'wb')  # ruff: ignore[open-file-with-context-handler]
+                    current = open(os.path.join(tdir, make_filename(num, ext)), 'wb')  # ruff: ignore[open-file-without-context-manager]
                     return True
                 return False
             if isinstance(x, bytes):

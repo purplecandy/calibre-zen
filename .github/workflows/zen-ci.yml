@@ -28,7 +28,7 @@ env:
   # The ruff the lint job runs. Pinned so a ruff release cannot turn the
   # branch red on its own; bump it deliberately, and run the same one locally
   # with `uvx ruff@<version>`.
-  RUFF_VERSION: 0.16.8
+  RUFF_VERSION: 0.17.7
 
 jobs:
   lint:

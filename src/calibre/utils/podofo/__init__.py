@@ -13,7 +13,7 @@ from calibre.utils.ipc.simple_worker import WorkerError, fork_job
 
 if TYPE_CHECKING:
     import unittest
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
     from types import ModuleType
 
     from calibre.ebooks.metadata.book.base import Metadata
@@ -39,7 +39,7 @@ def prep(val: str | bytes | None) -> str:
     return val.strip()
 
 
-def set_metadata(stream: IO[bytes], mi: Metadata) -> None:
+def set_metadata(stream: IO[bytes], mi: Metadata, null_fields: Collection[str] = ()) -> None:
     with TemporaryDirectory('_podofo_set_metadata') as tdir:
         with open(os.path.join(tdir, 'input.pdf'), 'wb') as f:
             shutil.copyfileobj(stream, f)
@@ -51,7 +51,7 @@ def set_metadata(stream: IO[bytes], mi: Metadata) -> None:
             result = fork_job(
                 'calibre.utils.podofo',
                 'set_metadata_',
-                (tdir, mi.title, mi.authors, mi.book_producer, mi.tags, xmp_packet),
+                (tdir, mi.title, mi.authors, mi.book_producer, mi.tags, xmp_packet, sorted(null_fields)),
             )
             touched = result['result']
         except WorkerError as e:
@@ -68,7 +68,20 @@ def set_metadata(stream: IO[bytes], mi: Metadata) -> None:
     stream.seek(0)
 
 
-def set_metadata_implementation(pdf_doc: PDFDoc, title: str | None, authors: list[str], bkp: str | None, tags: Iterable[str], xmp_packet: bytes) -> bool:
+def set_metadata_implementation(
+    pdf_doc: PDFDoc,
+    title: str | None,
+    authors: list[str],
+    bkp: str | None,
+    tags: Iterable[str],
+    xmp_packet: bytes,
+    null_fields: Collection[str] = (),
+) -> bool:
+    """
+    Set the metadata in the Info dictionary and the XMP packet of pdf_doc. The
+    XMP packet replaces all the fields calibre writes, but in the Info
+    dictionary only the fields in null_fields are removed if they are null.
+    """
     title = prep(title)
     touched = False
     if title and title != pdf_doc.title:
@@ -87,11 +100,23 @@ def set_metadata_implementation(pdf_doc: PDFDoc, title: str | None, authors: lis
     if bkp and bkp != pdf_doc.producer:
         pdf_doc.producer = bkp
         touched = True
+    if not bkp and 'book_producer' in null_fields and pdf_doc.creator:
+        # The book producer is read from the creator. The producer is usually
+        # the program that wrote the PDF, so remove it only if it is the book
+        # producer, as written above.
+        if pdf_doc.producer == pdf_doc.creator:
+            pdf_doc.producer = ''
+        pdf_doc.creator = ''
+        touched = True
 
     try:
         tags = prep(', '.join(x.strip() for x in tags if x.strip()))
         if tags != pdf_doc.keywords:
             pdf_doc.keywords = tags
+            touched = True
+        # The subject is read as a tag
+        if not tags and 'tags' in null_fields and pdf_doc.subject:
+            pdf_doc.subject = ''
             touched = True
     except Exception:
         pass
@@ -109,13 +134,15 @@ def set_metadata_implementation(pdf_doc: PDFDoc, title: str | None, authors: lis
     return touched
 
 
-def set_metadata_(tdir: str, title: str | None, authors: list[str], bkp: str | None, tags: Iterable[str], xmp_packet: bytes) -> bool:
+def set_metadata_(
+    tdir: str, title: str | None, authors: list[str], bkp: str | None, tags: Iterable[str], xmp_packet: bytes, null_fields: Collection[str] = ()
+) -> bool:
     podofo = get_podofo()
     os.chdir(tdir)
     p = podofo.PDFDoc()
     p.open('input.pdf')
 
-    touched = set_metadata_implementation(p, title, authors, bkp, tags, xmp_packet)
+    touched = set_metadata_implementation(p, title, authors, bkp, tags, xmp_packet, null_fields)
     if touched:
         p.save('output.pdf')
 
@@ -131,16 +158,47 @@ def get_xmp_metadata(path: str) -> bytes | None:
     return p.get_xmp_metadata()
 
 
-def get_outline(path: str | None = None) -> list[dict[str, object]]:
-    if path is None:
-        path = sys.argv[-1]
+def get_outline_and_page_count(path: str) -> tuple[list[dict[str, object]], int]:
     podofo = get_podofo()
     p = podofo.PDFDoc()
     with open(path, 'rb') as f:
         raw = f.read()
     p.load(raw)
     outline = p.get_outline()
-    return [] if outline is None else outline['children']
+    return ([] if outline is None else outline['children']), p.page_count()
+
+
+def get_outline(path: str | None = None) -> list[dict[str, object]]:
+    if path is None:
+        path = sys.argv[-1]
+    return get_outline_and_page_count(path)[0]
+
+
+def get_page_content_stats(path: str) -> list[tuple[int, int, float, int] | None]:
+    """
+    For each page of the PDF, the number of characters of visible text, of
+    invisible text, the fraction of the page covered by images, and the number
+    of characters of invisible text in a font that pdftohtml shows as bold or
+    italic, or None if the page cannot be read
+    """
+    podofo = get_podofo()
+    p = podofo.PDFDoc()
+    p.open(path)
+    return cast('list[tuple[int, int, float, int] | None]', p.page_content_stats())
+
+
+def blank_images(path: str, dest: str) -> int:
+    """
+    Write a copy of the PDF to dest with each image replaced by a white image of
+    one pixel, so that tools that decode every image, such as pdftohtml, run
+    fast on it. Returns the number of images.
+    """
+    podofo = get_podofo()
+    p = podofo.PDFDoc()
+    p.open(path)
+    ans = cast('int', p.blank_images())
+    p.save(dest)
+    return ans
 
 
 def get_image_count(path: str) -> int:
@@ -387,6 +445,8 @@ def find_tests() -> unittest.TestSuite:
         unused_type0_font: bool = False,
         type3_font: bool = False,
         font_file_data: bytes = b'FONTFILEDATA',
+        outline_actions: bool = False,
+        outline_js_page_num: int = 1,
     ) -> bytes:
         "Build a PDF with num_pages pages, all using an indirect Type1 font with a font file, and various optional features"
         b = Builder()
@@ -437,6 +497,21 @@ def find_tests() -> unittest.TestSuite:
         if dests:
             d = b.add(f'<</anchor1[{page_nums[0]} 0 R/XYZ 10.5 20.5 3]>>'.encode('ascii'))
             catalog_body += f'/Dests {d} 0 R'
+        if outline_actions:
+            # An outline whose items link to pages via a destination, a
+            # JavaScript action and a GoTo action respectively
+            outlines, dest_item, js_item, goto_item = b.reserve(), b.reserve(), b.reserve(), b.reserve()
+            b.set(outlines, f'<</Type/Outlines/First {dest_item} 0 R/Last {js_item} 0 R/Count 3>>'.encode('ascii'))
+            b.set(dest_item, f'<</Title(Dest item)/Parent {outlines} 0 R/Next {js_item} 0 R/Dest[{page_nums[0]} 0 R/Fit]>>'.encode('ascii'))
+            b.set(
+                js_item,
+                (
+                    f'<</Title(JS item)/Parent {outlines} 0 R/Prev {dest_item} 0 R/First {goto_item} 0 R/Last {goto_item} 0 R/Count 1'
+                    f'/A<</S/JavaScript/JS(this.pageNum = {outline_js_page_num};)>>>>'
+                ).encode('ascii'),
+            )
+            b.set(goto_item, f'<</Title(GoTo item)/Parent {js_item} 0 R/A<</S/GoTo/D[{page_nums[2]} 0 R/Fit]>>>>'.encode('ascii'))
+            catalog_body += f'/Outlines {outlines} 0 R'
         b.set(catalog, (catalog_body + '>>').encode('ascii'))
         return b.build()
 
@@ -465,6 +540,31 @@ def find_tests() -> unittest.TestSuite:
                 q.open(path)
                 self.assertEqual(q.page_count(), 3)
                 del q  # release file handle before temp dir cleanup (Windows)
+
+        def test_podofo_set_metadata_clear_fields(self) -> None:
+            from calibre.ebooks.metadata.book.base import Metadata
+            from calibre.ebooks.metadata.xmp import metadata_to_xmp_packet
+
+            def doc(producer: str = 'BP') -> PDFDoc:
+                p = load(sample_pdf_data())
+                p.subject, p.keywords, p.creator, p.producer = 'Subj', 'Alpha', 'BP', producer
+                return p
+
+            xmp = metadata_to_xmp_packet(Metadata('T', ['A']))
+            # Null fields keep the values in the Info dictionary
+            q = doc()
+            set_metadata_implementation(q, 'T', ['A'], None, (), xmp)
+            self.assertEqual((q.subject, q.creator, q.producer), ('Subj', 'BP', 'BP'))
+            # unless they are in null_fields
+            set_metadata_implementation(q := doc(), 'T', ['A'], None, (), xmp, ('tags', 'book_producer'))
+            q = roundtrip(q)
+            self.assertEqual((q.subject, q.keywords, q.creator, q.producer), ('', '', '', ''))
+            # A producer that is not the book producer is kept
+            set_metadata_implementation(q := doc('PDF library'), 'T', ['A'], None, (), xmp, ('book_producer',))
+            self.assertEqual((q.creator, q.producer), ('', 'PDF library'))
+            # Fields that are not null are written
+            set_metadata_implementation(q := doc(), 'T', ['A'], 'New BP', ['Beta'], xmp, ('tags', 'book_producer'))
+            self.assertEqual((q.subject, q.keywords, q.creator), ('Subj', 'Beta', 'New BP'))
 
         def test_podofo_pages(self) -> None:
             p = load(multi_page_pdf(num_pages=3))
@@ -524,6 +624,55 @@ def find_tests() -> unittest.TestSuite:
             s = outline['children'][1]
             self.assertEqual(s['title'], 'Sibling')
             self.assertEqual(s['dest']['page'], 3)
+
+        def test_podofo_outline_actions(self) -> None:
+            from lxml import etree
+
+            from calibre.ebooks.pdf.pdftohtml import resolve_outline_pages
+
+            raw = multi_page_pdf(num_pages=3, outline_actions=True)
+            outline = cast('dict[str, Any]', load(raw).get_outline())
+            d, js = outline['children']
+            self.assertEqual((d['title'], d['dest']['page']), ('Dest item', 1))
+            self.assertEqual((js['title'], js['js']), ('JS item', 'this.pageNum = 1;'))
+            self.assertNotIn('dest', js)
+            # Items with actions other than JavaScript are present, without a dest
+            self.assertEqual(js['children'], [{'title': 'GoTo item', 'children': []}])
+
+            # Fill in the pages poppler could not resolve in its outline
+            with TemporaryDirectory() as tdir:
+                path = os.path.join(tdir, 'test.pdf')
+                with open(path, 'wb') as f:
+                    f.write(raw)
+
+                def resolve(xml: str) -> tuple[list[str | None], list[str]]:
+                    root = etree.fromstring(xml)
+                    reports: list[str] = []
+                    resolve_outline_pages(root, path, reports.append)
+                    return [item.get('page') for item in root.iter('item')], reports
+
+                pages, reports = resolve(
+                    '<outline><item page="1">Dest item</item><item>JS item</item><outline><item page="3">GoTo item</item></outline></outline>'
+                )
+                self.assertEqual(pages, ['1', '2', '3'])
+                self.assertFalse(reports)
+                # Outlines that do not correspond are left alone
+                pages, reports = resolve('<outline><item page="1">Dest item</item><item>Other</item><item page="3">GoTo item</item></outline>')
+                self.assertEqual(pages, ['1', None, '3'])
+                self.assertEqual(len(reports), 1)
+                pages, reports = resolve('<outline><item page="1">Dest item</item><item>JS item</item></outline>')
+                self.assertEqual(pages, ['1', None])
+                self.assertEqual(len(reports), 1)
+
+                # JavaScript actions linking to non-existent pages are ignored
+                with open(path, 'wb') as f:
+                    f.write(multi_page_pdf(num_pages=3, outline_actions=True, outline_js_page_num=3))
+                pages, reports = resolve(
+                    '<outline><item page="1">Dest item</item><item>JS item</item><outline><item page="3">GoTo item</item></outline></outline>'
+                )
+                self.assertEqual(pages, ['1', None, '3'])
+                self.assertEqual(len(reports), 1)
+                self.assertIn('page 4', reports[0])
 
         def test_podofo_extract_anchors(self) -> None:
             p = load(multi_page_pdf(num_pages=2, dests=True))

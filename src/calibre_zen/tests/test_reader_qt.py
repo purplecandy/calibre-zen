@@ -21,7 +21,7 @@ SHEET = '22-reader.qss'
 
 def selectors(text: str) -> list:
     "Every selector in a sheet, comments and `${token}` braces out of the way."
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.DOTALL)
     text = re.sub(r'\$\{(\w+)\}', r'$\1', text)
     return [s.strip() for m in re.finditer(r'([^{}]+)\{[^{}]*\}', text) for s in m.group(1).split(',')]
 

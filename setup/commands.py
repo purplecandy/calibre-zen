@@ -51,7 +51,6 @@ __all__ = [
     'stage3',
     'stage4',
     'stage5',
-    'stylelint',
     'tag_release',
     'test',
     'test_rs',
@@ -64,13 +63,14 @@ __all__ = [
     'upload_user_manual',
     'win',
     'win64',
+    'winarm64',
     'xwin',
 ]
 
-from setup.installers import OSX, BuildDep, ExportPackages, ExtDev, Linux, Linux64, LinuxArm64, Win, Win64
+from setup.installers import OSX, BuildDep, ExportPackages, ExtDev, Linux, Linux64, LinuxArm64, Win, Win64, WinArm64
 
 linux, linux64, linuxarm64 = Linux(), Linux64(), LinuxArm64()
-win, win64 = Win(), Win64()
+win, win64, winarm64 = Win(), Win64(), WinArm64()
 osx = OSX()
 extdev = ExtDev()
 build_dep = BuildDep()
@@ -84,10 +84,6 @@ translations = Translations()
 get_translations = GetTranslations()
 iso639 = ISO639()
 iso3166 = ISO3166()
-
-from setup.csslint import CSSLint
-
-stylelint = CSSLint()
 
 from setup.build import Build
 

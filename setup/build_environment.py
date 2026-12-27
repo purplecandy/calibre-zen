@@ -17,17 +17,27 @@ NMAKE = RC = msvc = MT = win_inc = win_lib = win_cc = win_ld = None
 
 
 @lru_cache(maxsize=2)
-def pyqt_sip_abi_version():
+def pyqt_bindings_dir() -> str | None:
     import PyQt6
 
     if getattr(PyQt6, '__file__', None):
-        bindings_path = os.path.join(os.path.dirname(PyQt6.__file__), 'bindings', 'QtCore', 'QtCore.toml')
+        ans = os.path.join(os.path.dirname(PyQt6.__file__), 'bindings')
+        if os.path.isdir(ans):
+            return ans
+    return None
+
+
+@lru_cache(maxsize=2)
+def pyqt_sip_abi_version() -> str | None:
+    if bdir := pyqt_bindings_dir():
+        bindings_path = os.path.join(bdir, 'QtCore', 'QtCore.toml')
         if os.path.exists(bindings_path):
             with open(bindings_path) as f:
                 raw = f.read()
                 m = re.search(r'^sip-abi-version\s*=\s*"(.+?)"', raw, flags=re.MULTILINE)
                 if m is not None:
                     return m.group(1)
+    return None
 
 
 def merge_paths(a, b):
@@ -117,7 +127,7 @@ def readvar(name):
     global qraw
     if qraw is None:
         qraw = subprocess.check_output([QMAKE, '-query']).decode('utf-8')
-    return re.search(f'^{name}:(.+)$', qraw, flags=re.M).group(1).strip()
+    return re.search(f'^{name}:(.+)$', qraw, flags=re.MULTILINE).group(1).strip()
 
 
 qt = {x: readvar(y) for x, y in {'libs': 'QT_INSTALL_LIBS', 'plugins': 'QT_INSTALL_PLUGINS', 'version_str': 'QT_VERSION'}.items()}
@@ -131,8 +141,6 @@ podofo_inc = '/usr/include/podofo'
 podofo_lib = '/usr/lib'
 
 usb_library = 'usb' if isfreebsd else 'usb-1.0'
-
-chmlib_inc_dirs = chmlib_lib_dirs = []
 
 sqlite_inc_dirs = []
 
@@ -173,8 +181,6 @@ if iswindows:
     uchardet_inc_dirs = [sw_inc_dir]
     uchardet_lib_dirs = [sw_lib_dir]
     sqlite_inc_dirs = [sw_inc_dir]
-    chmlib_inc_dirs = [sw_inc_dir]
-    chmlib_lib_dirs = [sw_lib_dir]
     freetype_lib_dirs = [sw_lib_dir]
     freetype_libs = ['freetype']
     freetype_inc_dirs = [os.path.join(sw_inc_dir, 'freetype2'), sw_inc_dir]

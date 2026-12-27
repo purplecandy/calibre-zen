@@ -108,7 +108,7 @@ def install() -> bool:
 # Marks our own rule so a later setFont() replaces it rather than piling up --
 # a widget can change font more than once (a theme reload, a preference
 # taking effect) and each call should leave exactly one of these behind.
-_FONT_MARKER = re.compile(r'/\* calibre-zen:font \*/.*?/\* /calibre-zen:font \*/\n?', re.S)
+_FONT_MARKER = re.compile(r'/\* calibre-zen:font \*/.*?/\* /calibre-zen:font \*/\n?', re.DOTALL)
 
 _font_installed = False
 

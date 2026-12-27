@@ -17,7 +17,7 @@ import os
 import re
 import sys
 
-COMMENT = re.compile(r'^<!--.*?-->\s*', re.S)
+COMMENT = re.compile(r'^<!--.*?-->\s*', re.DOTALL)
 
 
 def vendor(pack_name: str, source: str, check: bool = False) -> int:

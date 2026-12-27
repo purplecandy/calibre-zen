@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 # License: GPLv3 Copyright: 2012, Kovid Goyal <kovid@kovidgoyal.net>
 
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from lxml import etree
 
-from calibre.ebooks.oeb.base import XHTML, XHTML_MIME, XHTML_NS, XPath, css_text, urlnormalize
+from calibre import prepare_string_for_xml
+from calibre.ebooks.oeb.base import XHTML, XHTML_MIME, XHTML_NS, XPath, urlnormalize
 from calibre.utils.localization import __
 from calibre.utils.xml_parse import safe_xml_fromstring
 
@@ -56,7 +58,8 @@ class TOCAdder:
         self.at_start = opts.mobi_toc_at_start
         self.generated_item = None
         self.added_toc_guide_entry = False
-        self.has_toc = oeb.toc and oeb.toc.count() > 1
+        # Check for at least two entries without walking the whole tree
+        self.has_toc = len(tuple(islice(oeb.toc.iterdescendants(), 2))) > 1
 
         self.tocitem = tocitem = None
         if replace_previous_inline_toc:
@@ -89,10 +92,12 @@ class TOCAdder:
         s = getattr(oeb, 'store_embed_font_rules', None)
         if getattr(s, 'body_font_family', None):
             assert s is not None
-            css = [css_text(x) for x in s.rules] + [f'body {{ font-family: {s.body_font_family} }}']
+            css = [x.css_text for x in s.rules] + [f'body {{ font-family: {s.body_font_family} }}']
             embed_css = '\n\n'.join(css)
 
-        root = safe_xml_fromstring(TEMPLATE.format(xhtmlns=XHTML_NS, title=self.title, embed_css=embed_css, extra_css=(opts.extra_css or '')))
+        root = safe_xml_fromstring(
+            TEMPLATE.format(xhtmlns=XHTML_NS, title=prepare_string_for_xml(self.title), embed_css=embed_css, extra_css=(opts.extra_css or ''))
+        )
         parent = XPath('//h:ul')(root)[0]
         parent.text = '\n\t'
         for child in self.oeb.toc:
@@ -123,7 +128,7 @@ class TOCAdder:
         a = parent.makeelement(XHTML('a'), href=href or '#')
         a.text = toc.title
         li.append(a)
-        if toc.count() > 0:
+        if toc.nodes:
             parent = li.makeelement(XHTML('ul'))
             li.append(parent)
             a.tail = '\n' + ('\t' * level)

@@ -68,11 +68,9 @@ if TYPE_CHECKING:
     from calibre.db.adding import Duplicates
     from calibre.db.backend import FormatMetadata as FormatMetadataDict
     from calibre.db.categories import UserCategories
+    from calibre.db.legacy import BookOnDeviceFunc, Listener
     from calibre.ebooks.metadata.book.base import FieldMetadataDict
     from calibre.library.caches import CacheRow
-
-    type Listener = Callable[[str, Iterable[int]], object]
-    type BookOnDeviceFunc = Callable[[int], Sequence[object] | None]
 
 copyfile = os.link if hasattr(os, 'link') else shutil.copyfile
 SPOOL_SIZE = 30 * 1024 * 1024
@@ -80,10 +78,10 @@ SPOOL_SIZE = 30 * 1024 * 1024
 
 def open_with_retry(path: str, retry_pause: float) -> BufferedReader:
     try:
-        f = open(path, 'rb')  # ruff: ignore[open-file-with-context-handler]
+        f = open(path, 'rb')  # ruff: ignore[open-file-without-context-manager]
     except OSError:
         time.sleep(retry_pause)
-        f = open(path, 'rb')  # ruff: ignore[open-file-with-context-handler]
+        f = open(path, 'rb')  # ruff: ignore[open-file-without-context-manager]
     return f
 
 
@@ -268,6 +266,7 @@ class LibraryDatabase2(LibraryDatabase, SchemaUpgrade, CustomColumns):
         defs = self.prefs.defaults
         defs['gui_restriction'] = defs['cs_restriction'] = ''
         defs['categories_using_hierarchy'] = []
+        defs['categories_hierarchy_separators'] = {}
         defs['column_color_rules'] = []
         defs['column_icon_rules'] = []
         defs['grouped_search_make_user_categories'] = []

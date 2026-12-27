@@ -209,7 +209,7 @@ class ThumbnailCache:
                 return ()  # not a directory or no permission or whatever
 
         entries = (
-            '/'.join((parent, subdir, entry))  # ruff: ignore[static-join-to-f-string]
+            '/'.join((parent, subdir, entry))  # ruff: ignore[unnecessary-str-join]
             for parent in listdir(self.location)
             for subdir in listdir(self.location, parent)
             for entry in listdir(self.location, parent, subdir)
@@ -510,7 +510,7 @@ def type_safe_sort_key_function[T](
     if keyfunc is None:
 
         def keyfunc(x: T) -> SupportsAllComparisons:
-            return x  # ty: ignore[invalid-return-type]
+            return x  # ty: ignore[invalid-explicit-return]
 
     sentinel = object()
     first_value: SupportsAllComparisons = sentinel  # ty: ignore[invalid-assignment]

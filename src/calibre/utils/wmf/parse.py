@@ -132,7 +132,7 @@ class WMF:
     def __call__(self, stream_or_data: bytes | IO[bytes]) -> None:
         data = stream_or_data
         if hasattr(data, 'read'):
-            data = data.read()  # ty: ignore[call-non-callable]
+            data = data.read()  # ty: ignore[not-callable]
         self.log.filter_level = self.log.DEBUG
         self.header = WMFHeader(data, self.log, self.verbose)
 
@@ -155,14 +155,14 @@ class WMF:
                 self.log.debug('WMF Record:', size, func)
             self.records.append((func, params))
 
-        for rec in self.records:
-            if not hasattr(rec[0], 'split'):
+        for name, params in self.records:
+            if not isinstance(name, str):
                 continue
-            f = getattr(self, rec[0], None)
+            f = getattr(self, name, None)
             if callable(f):
-                f(rec[1])
+                f(params)
             elif self.verbose > 2:
-                self.log.debug('Ignoring record:', rec[0])
+                self.log.debug('Ignoring record:', name)
 
         self.has_raster_image = len(self.bitmaps) > 0
 
@@ -202,7 +202,7 @@ class WMF:
         self.bitmaps.append(bmp)
 
     def to_png(self) -> bytes:
-        bmps = list(sorted(self.bitmaps, key=len))
+        bmps = sorted(self.bitmaps, key=len)
         bmp = bmps[-1]
         return to_png(bmp)
 

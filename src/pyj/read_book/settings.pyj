@@ -8,6 +8,14 @@ from read_book.globals import dark_link_color, runtime
 from session import session_defaults
 
 opts = {}
+MIN_LONG_TAP_DURATION = 250  # milliseconds
+MAX_LONG_TAP_DURATION = 3000  # milliseconds
+
+
+def update_long_tap_duration(val):
+    # Also used by the outer frame, whose touch handlers for the side margins
+    # must agree with the ones in the book frame about what a long tap is.
+    opts.long_tap_duration = max(MIN_LONG_TAP_DURATION, min(val, MAX_LONG_TAP_DURATION))
 
 
 def update_settings(settings):
@@ -28,12 +36,15 @@ def update_settings(settings):
     opts.paged_wheel_scrolls_by_screen = v'!!settings.paged_wheel_scrolls_by_screen'
     opts.paged_wheel_section_jumps = v'!!settings.paged_wheel_section_jumps'
     opts.paged_pixel_scroll_threshold = settings.paged_pixel_scroll_threshold
+    opts.paged_turn_animation = settings.paged_turn_animation
+    opts.paged_turn_animation_duration = settings.paged_turn_animation_duration
     opts.scroll_auto_boundary_delay = settings.scroll_auto_boundary_delay
     opts.scroll_mouse_boundary_delay = settings.scroll_mouse_boundary_delay
     opts.scroll_stop_boundaries = v'!!settings.scroll_stop_boundaries'
     opts.reverse_page_turn_zones = v'!!settings.reverse_page_turn_zones'
     opts.user_stylesheet = settings.user_stylesheet
     opts.gesture_overrides = settings.gesture_overrides
+    update_long_tap_duration(settings.long_tap_duration)
 
 update_settings()
 

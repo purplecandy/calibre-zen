@@ -15,16 +15,14 @@ from collections import OrderedDict
 from contextlib import suppress
 from typing import TYPE_CHECKING, cast
 
-from css_parser.css import CSSStyleSheet
-from css_selectors import Select, SelectorError
+from kgcss import RuleType, Select, Selector, SelectorError, Stylesheet
 from lxml import etree
 from lxml.etree import XPath as _XPath
 
-from calibre import as_unicode, force_unicode
-from calibre.ebooks.epub import rules
+from calibre import as_unicode
 from calibre.ebooks.oeb.base import OEB_STYLES, XHTML, rewrite_links, urldefrag, urlnormalize
 from calibre.ebooks.oeb.base import XPNSMAP as NAMESPACES
-from calibre.ebooks.oeb.polish.split import do_split
+from calibre.ebooks.oeb.polish.split import do_split, split_at_body_children
 from calibre.utils.localization import _
 from polyglot.urllib import unquote
 
@@ -62,7 +60,7 @@ class Split:
         self.split_on_page_breaks = split_on_page_breaks
         self.page_breaks_xpath = page_breaks_xpath
         self.max_flow_size = max_flow_size
-        self.page_break_selectors: list[PageBreak] | set[tuple[str, bool]] | None = None
+        self.page_break_selectors: list[PageBreak] | list[tuple[Selector, bool]] | None = None
         self.remove_css_pagebreaks = remove_css_pagebreaks
         if self.page_breaks_xpath is not None:
             self.page_break_selectors = [(XPath(self.page_breaks_xpath), False)]
@@ -105,36 +103,33 @@ class Split:
     def find_page_breaks(self, item: Manifest.Item) -> tuple[list[PageBreak], list[str]]:
         if self.page_break_selectors is None:
             ignored = {'avoid', 'auto', 'inherit', 'never'}
-            self.page_break_selectors = set()
-            stylesheets: list[CSSStyleSheet] = []
+            # Selectors by their text, to match each only once
+            selectors: dict[tuple[str, bool], tuple[Selector, bool]] = {}
             for x in self.oeb.manifest:
-                if x.media_type in OEB_STYLES:
-                    sheet = x.data
-                    assert isinstance(sheet, CSSStyleSheet)  # media_type is in OEB_STYLES
-                    stylesheets.append(sheet)
-            for rule in rules(stylesheets):
-                before = force_unicode(getattr(rule.style.getPropertyCSSValue('page-break-before'), 'cssText', '').strip().lower())
-                after = force_unicode(getattr(rule.style.getPropertyCSSValue('page-break-after'), 'cssText', '').strip().lower())
-                try:
-                    if before and before not in ignored:
-                        self.page_break_selectors.add((rule.selectorText, True))
-                        if self.remove_css_pagebreaks:
-                            rule.style.removeProperty('page-break-before')
-                except Exception:
-                    pass
-                try:
-                    if after and after not in ignored:
-                        self.page_break_selectors.add((rule.selectorText, False))
-                        if self.remove_css_pagebreaks:
-                            rule.style.removeProperty('page-break-after')
-                except Exception:
-                    pass
+                if x.media_type not in OEB_STYLES:
+                    continue
+                sheet = x.data
+                assert isinstance(sheet, Stylesheet)  # media_type is in OEB_STYLES
+                for rule in sheet.rules.of_type(RuleType.STYLE):
+                    for name, before in (('page-break-before', True), ('page-break-after', False)):
+                        val = rule.style.get_value(name).strip().lower()
+                        if val and val not in ignored:
+                            for selector in rule.selectors:
+                                selectors.setdefault((selector.text, before), (selector, before))
+                            if self.remove_css_pagebreaks:
+                                rule.style.remove(name)
+            self.page_break_selectors = list(selectors.values())
         if not self.page_break_selectors:
             return [], []
-        page_breaks = set()
+        # Maps page break elements to whether the break is before or after them.
+        # Uses a dict rather than setting attributes on elements, as that is
+        # slow for large documents.
+        page_breaks: dict[_Element, bool] = {}
         root = item.data
         assert isinstance(root, etree._Element)  # only called for items whose data is an element
-        select = Select(root)
+        # quirks_mode matches ids and classes case-insensitively, as the
+        # selector engine used before kgcss did
+        select = Select(root, quirks_mode=True)
         body = root.xpath('//h:body', namespaces=NAMESPACES)
         if not body:
             return [], []
@@ -142,33 +137,40 @@ class Split:
 
         for selector, before in self.page_break_selectors:
             try:
-                matches = select(selector) if isinstance(selector, str) else selector(root)
+                matches = select(selector) if isinstance(selector, Selector) else selector(root)
                 for elem in matches:
-                    if elem in descendants and elem.tag.rpartition('}')[2].lower() not in {
-                        'html',
-                        'body',
-                        'head',
-                        'style',
-                        'script',
-                        'meta',
-                        'link',
-                    }:
-                        elem.set('pb_before', '1' if before else '0')
-                        page_breaks.add(elem)
+                    tag = elem.tag
+                    if (
+                        elem in descendants
+                        and isinstance(tag, str)
+                        and tag.rpartition('}')[2].lower()
+                        not in {
+                            'html',
+                            'body',
+                            'head',
+                            'style',
+                            'script',
+                            'meta',
+                            'link',
+                        }
+                    ):
+                        page_breaks[elem] = before
             except SelectorError as err:
-                self.log.warn(f'Ignoring page breaks specified with invalid CSS selector: {selector!r} ({as_unicode(err)})')
+                text = selector.text if isinstance(selector, Selector) else str(selector)
+                self.log.warn(f'Ignoring page breaks specified with invalid CSS selector: {text!r} ({as_unicode(err)})')
 
-        for i, elem in enumerate(root.iter('*')):
-            try:
-                elem.set('pb_order', str(i))
-            except TypeError:  # Can't set attributes on comment nodes etc.
-                continue
+        # Remove these attributes in case they are present in the source, as was
+        # done when they were used to track page breaks
+        for elem in root.xpath('//*[@pb_order or @pb_before]'):
+            elem.attrib.pop('pb_order', None)
+            elem.attrib.pop('pb_before', None)
 
-        page_breaks = list(page_breaks)
-        page_breaks.sort(key=lambda x: int(x.get('pb_order')))
         page_break_ids: list[str] = []
         page_breaks_: list[PageBreak] = []
-        for i, x in enumerate(page_breaks):
+        if not page_breaks:
+            return page_breaks_, page_break_ids
+        in_document_order = [x for x in body[0].iterdescendants('*') if x in page_breaks]
+        for i, x in enumerate(in_document_order):
             x.set('id', x.get('id', f'calibre_pb_{i}'))
             id = x.get('id')
             try:
@@ -183,12 +185,8 @@ class Split:
                     id = f'calibre_pb_{i}'
                     x.set('id', id)
                     xp = XPath(f'//*[@id={id!r}]')
-            page_breaks_.append((xp, x.get('pb_before', '0') == '1'))
+            page_breaks_.append((xp, page_breaks[x]))
             page_break_ids.append(id)
-
-        for elem in root.iter(etree.Element):
-            elem.attrib.pop('pb_order', False)
-            elem.attrib.pop('pb_before', False)
 
         return page_breaks_, page_break_ids
 
@@ -291,12 +289,30 @@ class FlowSplitter:
 
     def split_on_page_breaks(self, orig_tree: _ElementTree) -> None:
         ordered_ids: OrderedDict[str, PageBreak] = OrderedDict()
-        all_page_break_ids = frozenset(self.page_break_ids)
-        for elem_id in orig_tree.xpath('//*/@id'):
-            if elem_id in all_page_break_ids:
-                ordered_ids[elem_id] = self.page_breaks[self.page_break_ids.index(elem_id)]
+        page_break_map: dict[str, PageBreak] = {}
+        for pb_id, pb in zip(self.page_break_ids, self.page_breaks, strict=True):
+            page_break_map.setdefault(pb_id, pb)
+        split_points: list[tuple[_Element, bool]] = []
+        has_duplicate_ids = False
+        for elem in orig_tree.xpath('//*[@id]'):
+            elem_id = elem.get('id')
+            if elem_id in page_break_map:
+                if elem_id in ordered_ids:
+                    has_duplicate_ids = True
+                else:
+                    ordered_ids[elem_id] = pb = page_break_map[elem_id]
+                    split_points.append((elem, pb[1]))
 
         self.trees = [orig_tree]
+        if split_points and not has_duplicate_ids:
+            # Fast path for the common case of split points that are all
+            # children of <body>, avoids copying the tree once per split point
+            trees = split_at_body_children(orig_tree, split_points, self.log)
+            if trees is not None:
+                for split_point, _before in split_points:
+                    self.log.debug('\t\tSplitting on page-break at id={}'.format(split_point.get('id')))
+                self.trees = trees
+                ordered_ids.clear()
         while ordered_ids:
             pb_id, (pattern, before) = next(iter(ordered_ids.items()))
             del ordered_ids[pb_id]

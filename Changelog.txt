@@ -23,6 +23,298 @@
 # - title by author
 # }}}
 
+{{{ 9.21.0 2026-12-18
+
+:: new features
+
+- [major] calibre now has native builds for Windows on ARM64
+
+- Cover grid: Add an option to render covers so they look more book like with a spine rounding and shadows in Preferences->Look & feel->Cover grid
+
+- [2190925] Allow choosing the separator between the levels of hierarchical categories, for example " / " for values such as BISAC subject headings
+
+  The separator can be chosen per category in Preferences->Look & feel->Tag browser->Hierarchy and searching.
+
+- [1986618] E-book viewer: Re-anchor highlights whose text has moved after the book was edited, and flag highlights whose text can no longer be found
+
+- [1859313] Bulk metadata edit: Search & replace: Allow running a sequence of saved search/replaces in one go, with a preview
+
+- DjVu: Read covers from DjVu files, without needing any external tools. DJVU Input now joins paragraphs split by page breaks and hyphenated words
+
+- [2191512] Content server: Virtual libraries in the sidebar now act as real virtual libraries, so the Tag browser and searching stay restricted to them
+
+- [2190831] Comments editor and Book details popup: Add a find bar
+
+- AI: Add a backend for the free NVIDIA hosted models API
+
+- PDF Input: Put headings found by the reflow into the Table of Contents and do not put page breaks between adjacent headings
+
+- [1049878] FB2 Output: Convert internal links, such as links to footnotes, and tables, instead of dropping them
+
+- [2051304] DOCX Input: Support restarting footnote numbering in every section and number endnotes independently of footnotes
+
+- [2191718] Edit book: Compare books: Add an option to ignore whitespace differences
+
+- [2191722] Add a tweak to sort and group authors by name in the Tag browser
+
+- [1982653] Cover generation: Shrink the text to fit
+
+- [1902971] Match books dialog: Search the whole library instead of only the current Virtual library
+
+- [1965788] Book list: When editing a date cell, Tab and Shift+Tab move between the parts of the date
+
+- Content server: Keep cover thumbnails across server restarts and generate them concurrently for faster browsing
+
+- Get books: Add the Fireside Folio store
+
+- macOS: calibre now requires macOS 15 (Sequoia) or newer
+
+:: bug fixes
+
+- Fix several path traversal vulnerabilities, including DOCX files with linked images being able to read arbitrary files
+
+- E-book viewer: Read aloud: Recover when the audio device is lost, for example when a Bluetooth headset goes to sleep, and fix some Piper voices being mispronounced
+
+- macOS: Fix the font selection dialog being broken on macOS 27
+
+- E-book viewer: Fix long taps not working on some touchscreens
+
+- Embedding metadata: Remove fields that were cleared in calibre from the book file for DOCX, ODT, MOBI, RTF, PDF, HTMLZ and TXTZ files
+
+- Edit book: Many fixes for the Compress images, Remove unused CSS, Manage fonts, Check spelling and Accessibility tools
+
+- Edit book: Update links in media overlays and srcset attributes when renaming files
+
+- Conversion: Fix EXIF orientation of JPEG images being lost when rescaling them and animated images losing their animation when resized
+
+- EPUB Output: Keep the original format of images when rescaling them, fixing WebP images being saved as JPEG
+
+- [1936010] Kobo driver: Show a helpful error when the device database is corrupted instead of a UnicodeDecodeError
+
+- MTP driver: Delete the .sdr sidecar folder when deleting books from Kindles
+
+- Tag mapper: Fix rules not being applied to some of the tags produced by Split or Replace rules
+
+- Searching: Fix various issues with searches for values containing quotes, regular expressions and identifiers
+
+- News download: Fix a repeated or duplicate article causing all later articles in a section to be dropped
+
+- Template language: Fix various bugs in template functions
+
+- calibredb: Fix various bugs and improve validation of input in many commands
+
+- CHM Input: Use a new pure Python CHM reader instead of the unmaintained chmlib
+
+:: improved recipes
+- The Hindu
+}}}
+
+{{{ 9.20.0 2026-12-04
+
+:: new features
+
+- [major] E-book viewer: Add optional page turn animations in paged mode
+
+  Slide, cover and fade animations are available in both the E-book viewer and the Content server. The E-book viewer
+  additionally has a page curl animation, that curls the page over like the page of a paper book.
+
+- PDF Input: Support searchable PDFs created by OCR programs such as ABBYY FineReader and OCRmyPDF
+
+  The invisible text over the scanned pages is now used, instead of producing an empty book. Conversion of such PDFs is
+  much faster, as their images are no longer extracted, and pages shifted by the OCR program are aligned so that
+  paragraphs are joined correctly.
+
+- PDF Input: Add an "images" engine that turns every page into an image, useful for scanned PDFs without text or PDFs whose text extraction gives poor results
+
+- DOCX Output: Convert footnotes and endnotes into native Word footnotes/endnotes
+
+- The version of Qt shipped with calibre is now 6.12.1
+
+- calibre now uses a new CSS library that is up to one hundred times faster and has support for modern CSS features like nested rules, level 4 selectors, etc.
+
+- [2180182] Add books: Allow updating existing books with the files from the incoming book in the Duplicate found dialog
+
+- E-book viewer: Add a sleep timer to Read aloud
+
+- [2079034] E-book viewer: Allow viewing tables in a popup by right clicking on them, useful for large tables that are cut off in paged mode
+
+- E-book viewer: Allow going to a percentage of the book
+
+- [2084004] E-book viewer: Remember the last used profile and allow saving the current settings back to it
+
+- E-book viewer: Show the accessibility information declared in EPUB books
+
+- E-book viewer and Content server: Allow sorting bookmarks by position or date
+
+- Polish books: Add an action to clean up book internals, that fixes HTML, removes unused images, fixes errors and beautifies all files
+
+- [2025517] Allow re-enabling individual disabled confirmation prompts, instead of only all of them at once
+
+- [2095545] Allow setting a default sort for the device views, by right clicking a column header
+
+- Metadata download, Get books and Fetch news: Ask before downloading the Camoufox browser when it is needed
+
+- MTP driver: More robust uploads of large files on Windows and show progress while individual books are being uploaded
+
+- Conversion: Improve joining of words split over two lines, using the spelling dictionary and handling languages that repeat the hyphen on the next line
+
+- Spell check: Allow dictionaries for languages without a country, such as Esperanto
+
+- [2180200] MOBI Input: Speed up conversion of dictionaries
+
+- Speed up generating covers for EPUB files without a cover image
+
+- [1239163] Allow the Mark books action to be added to the menubar when a device is connected
+
+- [2141262] Quickview: Find item in library now clears the Virtual library when it would hide some of the matching books
+
+- Linux: calibre now requires glibc >= 2.38 and libstdc++ >= GLIBCXX_3.4.32
+
+:: bug fixes
+
+- [2178502] E-book viewer: Fix page turns drifting progressively in paged mode for vertical writing mode books
+
+- E-book viewer: Fix blank pages at the end of chapters or misaligned last screens after the number of pages per screen changes
+
+- Content server: Fix users with the correct password sometimes being banned for too many failed logins
+
+- Content server: Fix expired rendered books never being removed from the cache
+
+- [2175718] macOS: Fix calibre failing to start when installed in a folder whose path contains non-ASCII characters
+
+- [2109434] DOCX Output: Fix vertical-align on table cells and block elements causing their text to become superscript
+
+- Conversion: Fix HTML 5 elements such as section, aside and article being treated as inline
+
+- [2176164] E-book viewer: Fix some MathML formulas failing to render
+
+- [2175762] Content server: Fix bookmarks received via Sync not showing until the book is reloaded
+
+- [2176145] Edit book: Fix saving over a read-only file failing on Windows
+
+- Fix generating covers for EPUB files without a cover image failing when the first HTML file is ten or more pages long
+
+- Fix sorting the device view by author not working for books without an author sort
+
+- Edit book: Check book: Fix crashes when fixing all errors
+
+- Remove unused images: Keep images referenced from inside SVG images
+
+- DOCX metadata: Do not split keywords containing spaces into separate tags and fix writing metadata to files without core properties
+
+- ODT metadata: Fix reading and writing metadata of files without meta.xml
+
+- HTML Input: Fix links from a file to itself breaking when the input path is not canonical
+
+- DOCX Input: Fix overlapping lines when atLeast line spacing is used
+
+- PDF Output: Account for the default font size when flattening CSS
+
+- Conversion: Fix minimum line height not applied when font sizes are rescaled
+
+- Fix the Template functions preferences failing to open when books on the device are selected
+
+- Fix the unwrap factor field in the heuristics conversion options never being enabled
+
+- Polish books: Fix job numbering when polishing more than five books
+
+:: improved recipes
+- American Spectator
+- Clarín
+- La Nacion
+- The Hindu
+- The Monthly
+}}}
+
+{{{ 9.19.0 2026-11-21
+
+:: new features
+
+- [major] Edit book: Add grammar checking and suggestions for rewriting sentences
+
+  Grammar, style and typography issues are underlined in the code view as you edit, with suggested corrections
+  available by right clicking. Tools->Check grammar lists the issues in the whole book, allowing them to be corrected,
+  ignored or their rules disabled. For English text, a neural network can also suggest rewrites of sentences for
+  grammar, fluency, clarity, simplicity, formality or paraphrasing. The data needed for checking a language is
+  downloaded, with confirmation, when first needed. All processing is local to your computer and no AI is used.
+
+- PDF Input: Greatly improve detection of paragraphs, headings and columns
+
+  Paragraphs that continue across columns and pages are joined, headings wrapped onto several lines are joined,
+  words split over two lines are de-hyphenated, columns with narrow gutters are detected and running heads
+  such as chapter titles are removed.
+
+- Content server: Allow downloading metadata and covers in the book metadata editor
+
+- Content server and E-book viewer: Many more accessibility improvements for keyboard and screen reader users, including dialogs, the footnote popup, the Read aloud and audio ebook controls, the color scheme and selection bar settings and rating books at their end
+
+- [2173690] Content server: Allow non-ASCII passwords
+
+- [2173873] Get books: Use a browser to search the Amazon stores, so that stores other than Amazon US return results
+
+- Conversion: Speed up building large Tables of Contents and splitting large HTML files for EPUB output
+
+- Edit book: Check book: Speed up fixing many link and id errors
+
+- [2173688] Auto-add: Improve detection of files that are still being downloaded
+
+:: bug fixes
+
+- [2173593] Fix a regression in 9.16 that broke restoring the sort of the book list when it included fields that cannot be sorted on
+
+- [2173530] RTF Output: Fix nested lists and other nested block elements being run together into a single paragraph
+
+- RTF Input: Fix conversion of files using East Asian, Thai and Vietnamese code pages
+
+- ebook-meta/ebook-convert: Fix the --rating option being interpreted as out of ten instead of a number of stars
+
+- Edit metadata dialog: Fix setting metadata from a format doubling the rating
+
+- [2173877] Edit book: Check book: Fix case mismatches in the OPF manifest causing the auto-fix to delete the file
+
+- Polish book: Fix updating the cover adding a new cover page each time
+
+- Fix extracting the cover from calibre generated SVG cover pages
+
+- Fix setting the title of EPUB 3 books whose first title is a subtitle
+
+- Conversion: Generate valid ids for non-ASCII Markdown headings
+
+- PDF Input: Fix Table of Contents entries that link via JavaScript actions
+
+- Heuristics: Preserve page anchors when dehyphenating across pages
+
+- Fix reading damaged ZIP files whose data descriptors lack a signature
+
+- PDF metadata: Fix escaped strings being carried over from corrupted XMP metadata
+
+- Decode numeric HTML entities as specified by HTML5
+
+- [2173828] Kobo driver: Handle boolean columns stored as either text or integers
+
+- MTP driver: Show a clearer error message on Windows when the device stops responding
+
+- [2174504] Fix icons in the system tray menu showing as missing on some Linux desktops
+
+- [2174668] E-book viewer/Edit book: Fix the close button in the Inspector toolbar not working
+
+- Content server: Fix changed covers not being shown until the page is reloaded
+
+- Content server: Fix an error when pressing OK while editing a rating or enumeration whose value is not one of the choices
+
+- Metadata download: Fix camoufox being downloaded over and over when installing it fails
+
+:: improved recipes
+- Dagens Nyheter
+- Dagens Industri
+- Ekot
+- Fokus
+- Live Law
+
+:: new recipes
+- Various Swedish, Finnish, Sami, Meänkieli, Romani and Yiddish news sources by Jonatan Nyberg
+}}}
+
 {{{ 9.18.0 2026-11-06
 
 :: new features
@@ -40,7 +332,7 @@
 - Content server: Act as a progress sync server for KOReader
 
   In KOReader, set the custom sync server to http://server:port/kosync and log in with the username and password
-  of a Content server user. Reading positions are shared across different copies and formats of the same book.
+  of a Content server user.
 
 - Content server: Serve OPDS 2.0 feeds, with support for streaming CBZ comics, honoring the manga reading direction and searching book contents using the full text index
 

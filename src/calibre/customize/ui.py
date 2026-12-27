@@ -4,8 +4,10 @@ import functools
 import os
 import shutil
 import sys
+import threading
 import traceback
 from collections import defaultdict
+from contextlib import contextmanager
 from itertools import chain, repeat
 from typing import IO, TYPE_CHECKING, cast
 
@@ -26,6 +28,7 @@ from calibre.customize import (
     PluginNotFound,
     PreferencesPlugin,
     StoreBase,
+    ignore_custom_plugins,
     platform,
 )
 from calibre.customize import InterfaceActionBase as InterfaceAction
@@ -41,7 +44,7 @@ from calibre.utils.config import Config, ConfigProxy, OptionParser, make_config_
 from calibre.utils.localization import _
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
     from calibre.customize import FileTypePluginDB
     from calibre.devices.usbms.driver import USBMS
@@ -223,12 +226,13 @@ def reread_filetype_plugins() -> None:
             if ismacos and plugin.name == 'DeDRM' and plugin.version < (10, 0, 3):
                 print(f'Blacklisting the {plugin.name} plugin as it is too old and causes crashes', file=sys.stderr)
                 continue
+            if plugin.on_postimport:
+                _on_postadd.append(plugin)
             for ft in plugin.file_types:
                 if plugin.on_import:
                     _on_import[ft].append(plugin)
                 if plugin.on_postimport:
                     _on_postimport[ft].append(plugin)
-                    _on_postadd.append(plugin)
                 if plugin.on_postconvert:
                     _on_postconvert[ft].append(plugin)
                 if plugin.on_postdelete:
@@ -521,14 +525,25 @@ def metadata_writers() -> set[MetadataWriterPlugin]:
 
 
 class QuickMetadata:
+    """
+    Within it, metadata readers skip what is slow to read, such as covers.
+    It holds for the thread that enters it, as the GUI, the device thread and
+    the threads of the content server read metadata at the same time, and
+    until the outermost of nested uses exits.
+    """
+
     def __init__(self) -> None:
-        self.quick = False
+        self.local = threading.local()
+
+    @property
+    def quick(self) -> bool:
+        return getattr(self.local, 'depth', 0) > 0
 
     def __enter__(self) -> None:
-        self.quick = True
+        self.local.depth = getattr(self.local, 'depth', 0) + 1
 
     def __exit__(self, *args: object) -> None:
-        self.quick = False
+        self.local.depth -= 1
 
 
 quick_metadata = QuickMetadata()
@@ -546,6 +561,28 @@ class ApplyNullMetadata:
 
 
 apply_null_metadata = ApplyNullMetadata()
+
+
+class ApplyNullFields:
+    """
+    Remove the given fields from files when they are null in the metadata
+    written, like apply_null_metadata does for all fields. Use as:
+    with apply_null_fields(('tags', 'comments')): ...
+    """
+
+    def __init__(self) -> None:
+        self.fields: frozenset[str] = frozenset()
+
+    @contextmanager
+    def __call__(self, fields: Iterable[str]) -> Generator[None]:
+        self.fields = frozenset(fields)
+        try:
+            yield
+        finally:
+            self.fields = frozenset()
+
+
+apply_null_fields = ApplyNullFields()
 
 
 class ForceIdentifiers:
@@ -580,6 +617,12 @@ def get_file_type_metadata(stream: IO[bytes], ftype: str) -> Metadata:
                     except Exception:
                         traceback.print_exc()
                         continue
+    if ftype != 'opf':
+        # The cover of a book file must be returned as cover_data. A path in
+        # mi.cover comes from the untrusted contents of the file (for example
+        # the guide of the OPF in an EPUB or the embedded metadata of a MOBI)
+        # and must never be read, as it could point to any file on the computer.
+        mi.cover = None
     return mi
 
 
@@ -592,6 +635,7 @@ def set_file_type_metadata(stream: IO[bytes], mi: Metadata, ftype: str, report_e
                 with plugin:
                     try:
                         plugin.apply_null = apply_null_metadata.apply_null
+                        plugin.null_fields = apply_null_fields.fields
                         plugin.force_identifiers = force_identifiers.force_identifiers
                         plugin.site_customization = customization.get(plugin.name, '')
                         plugin.set_metadata(stream, mi, ftype.lower().strip())
@@ -842,6 +886,9 @@ def content_server_plugins() -> Iterator[ContentServerPlugin]:
 # Initialize plugins {{{
 
 _initialized_plugins: list[Plugin] = []
+#: name -> (path to plugin file, installation type) for custom plugins not
+#: loaded because of :func:`calibre.customize.ignore_custom_plugins`
+_ignored_plugins: dict[str, tuple[str, PluginInstallationType]] = {}
 
 
 def initialize_plugin[P: Plugin](
@@ -904,6 +951,16 @@ def initialize_plugins(perf: bool = False) -> None:
     for name in BLACKLISTED_PLUGINS:
         external_plugins.pop(name, None)
         system_plugins.pop(name, None)
+    global _ignored_plugins
+    _ignored_plugins = {}
+    if ignore_custom_plugins():
+        # Do not run any code from non-builtin plugins, just record them so
+        # that they can still be managed, for example, removed if broken.
+        for name, path in external_plugins.items():
+            _ignored_plugins[name] = (path, PluginInstallationType.EXTERNAL)
+        for name, path in system_plugins.items():
+            _ignored_plugins.setdefault(name, (path, PluginInstallationType.SYSTEM))
+        external_plugins, system_plugins = {}, {}
     ostdout, ostderr = sys.stdout, sys.stderr
     if perf:
         import time
@@ -957,6 +1014,14 @@ initialize_plugins()
 
 def initialized_plugins() -> Iterator[Plugin]:
     yield from _initialized_plugins
+
+
+def ignored_plugins() -> dict[str, tuple[str, PluginInstallationType]]:
+    """
+    Custom plugins that were installed but not loaded because custom plugins
+    are being ignored. Maps plugin name to (path to plugin file, installation type).
+    """
+    return _ignored_plugins.copy()
 
 
 # }}}
@@ -1040,7 +1105,7 @@ def main(args: list[str] = sys.argv) -> int:
             print('No custom plugin named', opts.remove_plugin)
     if opts.customize_plugin is not None:
         try:
-            name, custom = opts.customize_plugin.split(',')
+            name, custom = opts.customize_plugin.split(',', 1)
         except ValueError:
             name, custom = opts.customize_plugin, ''
         plugin = find_plugin(name.strip())

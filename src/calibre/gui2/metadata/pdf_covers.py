@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 from threading import Thread
+from typing import TYPE_CHECKING
 
 from qt.core import (
     QAbstractItemView,
@@ -26,6 +27,7 @@ from qt.core import (
 )
 
 from calibre import as_unicode
+from calibre.ebooks.djvu.render import page_images_in_worker as djvu_page_images
 from calibre.ebooks.metadata.archive import get_comic_images
 from calibre.ebooks.metadata.pdf import page_images
 from calibre.gui2 import error_dialog, file_icon_provider
@@ -34,9 +36,12 @@ from calibre.libunzip import comic_exts
 from calibre.ptempfile import PersistentTemporaryDirectory
 from calibre.utils.localization import _
 
+if TYPE_CHECKING:
+    from qt.core import QModelIndex, QPainter, QStyleOptionViewItem, QWidget
+
 
 class CoverDelegate(QStyledItemDelegate):
-    def paint(self, painter, option, index) -> None:
+    def paint(self, painter: QPainter | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         QStyledItemDelegate.paint(self, painter, option, index)
         style = QApplication.style()
         assert style is not None
@@ -53,16 +58,18 @@ PAGES_PER_RENDER = 10
 
 
 class PDFCovers(QDialog):
-    "Choose a cover from the first few pages of a PDF"
+    "Choose a cover from the first few pages of a PDF, DjVu or comic book"
 
     rendering_done = pyqtSignal()
 
-    def __init__(self, pdfpath, parent=None) -> None:
+    def __init__(self, pdfpath: str, parent: QWidget | None = None) -> None:
         QDialog.__init__(self, parent)
         self.pdfpath = pdfpath
         self.ext = os.path.splitext(pdfpath)[1][1:].lower()
         self.is_pdf = self.ext == 'pdf'
-        self.stack = WaitLayout(_('Rendering {} pages, please wait...').format('PDF' if self.is_pdf else _('comic book')), parent=self)
+        self.is_djvu = self.ext in ('djvu', 'djv')
+        kind = 'PDF' if self.is_pdf else 'DjVu' if self.is_djvu else _('comic book')
+        self.stack = WaitLayout(_('Rendering {} pages, please wait...').format(kind), parent=self)
         self.container = self.stack.after
 
         l = QVBoxLayout(self.container)
@@ -100,7 +107,7 @@ class PDFCovers(QDialog):
         self._render_thread.start()
 
     @property
-    def cover_path(self):
+    def cover_path(self) -> str | None:
         for item in self.covers.selectedItems():
             return str(item.data(Qt.ItemDataRole.UserRole) or '')
         if self.covers.count() > 0:
@@ -114,13 +121,15 @@ class PDFCovers(QDialog):
         except OSError:
             pass
 
-    def render(self, *args, **kwargs) -> None:
+    def render(self, *args: object, **kwargs: object) -> None:
         self.current_tdir = os.path.join(self.tdir, str(self.first))
         self.error = None
         try:
             os.mkdir(self.current_tdir)
             if self.is_pdf:
                 page_images(self.pdfpath, self.current_tdir, first=self.first, last=self.first + PAGES_PER_RENDER - 1)
+            elif self.is_djvu:
+                djvu_page_images(self.pdfpath, self.current_tdir, first=self.first, last=self.first + PAGES_PER_RENDER - 1)
             else:
                 get_comic_images(self.pdfpath, self.current_tdir, first=self.first, last=self.first + PAGES_PER_RENDER - 1)
         except Exception as e:

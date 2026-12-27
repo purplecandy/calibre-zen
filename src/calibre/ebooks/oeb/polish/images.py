@@ -15,11 +15,9 @@ from calibre.utils.localization import _, ngettext
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
-    from lxml.etree import _Element
-
     from calibre.ebooks.oeb.polish.container import Container
+    from calibre.ebooks.oeb.polish.main import Report
 
-    type Report = Callable[[str], object]
     # Maps image name to (True, (size_before, size_after)) or (False, traceback)
     type CompressionResults = dict[str, tuple[Literal[True], tuple[int, int]] | tuple[Literal[False], str]]
 
@@ -190,7 +188,7 @@ def convert_gif_to_format(
 ) -> tuple[str, int, int]:
     """Convert a GIF image in the container to JPEG, WEBP, or PNG format.
 
-    Animated GIFs are skipped when converting to JPEG.
+    Animated GIFs are skipped as conversion would lose the animation.
 
     :param fmt: ``'jpeg'``, ``'webp'`` (lossy), ``'webp-lossless'``, or ``'png'``
     :returns: ``(new_name, before, after)`` where *before* and *after* are the
@@ -225,17 +223,17 @@ def convert_gif_to_format(
 
     path = container.get_file_path_for_processing(name)
 
-    if fmt == 'jpeg':
-        from qt.core import QImageReader
+    # Conversion only preserves the first frame of an animated GIF, so skip them
+    from qt.core import QImageReader
 
-        reader = QImageReader(path)
-        is_animated = reader.imageCount() > 1
-        if d := reader.device():
-            d.close()
-        if is_animated:
-            if report:
-                report(_('Skipping animated GIF {0}: animated GIFs cannot be converted to JPEG').format(name))
-            return name, 0, 0
+    reader = QImageReader(path)
+    is_animated = reader.imageCount() > 1
+    if d := reader.device():
+        d.close()
+    if is_animated:
+        if report:
+            report(_('Skipping animated GIF {0}: converting it to {1} would lose the animation').format(name, img_fmt))
+        return name, 0, 0
 
     base = name.rsplit('.', 1)[0] if '.' in name else name
     new_name = f'{base}.{new_ext}'
@@ -302,6 +300,24 @@ def compress_images(
     if names is not None:
         images &= set(names)
 
+    # Map of current image name to its (original size, current size), used to
+    # compute overall totals that count each image only once, even when it is
+    # both converted and compressed.
+    overall_sizes: dict[str, tuple[int, int]] = {}
+    overall_changed: set[str] = set()
+
+    def record_size_change(old_name: str, new_name: str, before: int, after: int, changed: bool) -> None:
+        original_size = overall_sizes.pop(old_name, (before, before))[0]
+        overall_sizes[new_name] = original_size, after
+        was_changed = old_name in overall_changed
+        overall_changed.discard(old_name)
+        if changed or was_changed:
+            overall_changed.add(new_name)
+
+    # Images created by conversion, these have already been encoded at the
+    # specified quality, so must not be lossily re-encoded
+    converted: set[str] = set()
+
     # Convert PNG images to the target format before any other compression
     conv_before_total = conv_after_total = conv_num = 0
     if png_to_format:
@@ -317,6 +333,8 @@ def compress_images(
                 conv_num += 1
                 conv_before_total += before
                 conv_after_total += after
+                record_size_change(name, new_name, before, after, True)
+                converted.add(new_name)
 
     gif_conv_before_total = gif_conv_after_total = gif_conv_num = 0
     if gif_to_format:
@@ -338,9 +356,14 @@ def compress_images(
                 gif_conv_num += 1
                 gif_conv_before_total += before
                 gif_conv_after_total += after
+                record_size_change(name, new_name, before, after, True)
+                converted.add(new_name)
 
     # Remove any remaining GIFs — no lossless compression tool is available for them
     images = {name for name in images if container.mime_map.get(name) != 'image/gif'}
+    # Only optimize converted images losslessly
+    lossy_types = ({'image/webp'} if webp_quality is not None else set()) | ({'image/jpeg'} if jpeg_quality is not None else set())
+    images -= {name for name in converted if container.mime_map.get(name) in lossy_types}
 
     if not compress_png:
         images = {name for name in images if container.mime_map.get(name) != 'image/png'}
@@ -365,8 +388,6 @@ def compress_images(
     progress_callback(0, num_to_process, '')
     [Worker(abort, f'CompressImage{i}', queue, results, jpeg_quality, webp_quality, pc) for i in range(min(detect_ncpus(), num_to_process))]
     queue.join()
-    before_total = after_total = 0
-    processed_num = 0
     changed = conv_num > 0 or gif_conv_num > 0
     for name, (ok, res) in results.items():
         name = force_unicode(name, filesystem_encoding)
@@ -374,13 +395,11 @@ def compress_images(
             before, after = cast('tuple[int, int]', res)  # ok is True so res is (size_before, size_after)
             if before != after:
                 changed = True
-                processed_num += 1
-            before_total += before
-            after_total += after
+            record_size_change(name, name, before, after, before != after)
             if report:
                 if before != after:
                     report(
-                        _('{0} compressed from {1} to {2} bytes [{3:.1%} reduction]').format(
+                        _('{0} compressed from {1} to {2} [{3:.1%} reduction]').format(
                             name, human_readable(before), human_readable(after), (before - after) / before
                         )
                     )
@@ -436,19 +455,29 @@ def compress_images(
                         gif_conv_num,
                     ).format(gif_conv_num)
                 )
-        grand_before = before_total + conv_before_total + gif_conv_before_total
-        grand_after = after_total + conv_after_total + gif_conv_after_total
-        grand_changed = processed_num + conv_num + gif_conv_num
+        grand_before = sum(x[0] for x in overall_sizes.values())
+        grand_after = sum(x[1] for x in overall_sizes.values())
+        grand_changed = len(overall_changed)
         if grand_before and grand_changed:
             report('')
-            report(
-                _('Total image filesize reduced from {0} to {1} [{2:.1%} reduction, {3} images changed]').format(
-                    human_readable(grand_before),
-                    human_readable(grand_after),
-                    (grand_before - grand_after) / grand_before,
-                    grand_changed,
+            if grand_after > grand_before:
+                report(
+                    _('Total image filesize increased from {0} to {1} [{2:.1%} increase, {3} images changed]').format(
+                        human_readable(grand_before),
+                        human_readable(grand_after),
+                        (grand_after - grand_before) / grand_before,
+                        grand_changed,
+                    )
                 )
-            )
+            else:
+                report(
+                    _('Total image filesize reduced from {0} to {1} [{2:.1%} reduction, {3} images changed]').format(
+                        human_readable(grand_before),
+                        human_readable(grand_after),
+                        (grand_before - grand_after) / grand_before,
+                        grand_changed,
+                    )
+                )
         elif not grand_changed:
             report(_('Images are already fully optimized'))
     return changed, results
@@ -456,41 +485,46 @@ def compress_images(
 
 def remove_unused_images(container: Container, report: Report | None = None) -> bool:
     """
-    Remove images that are not referenced by any file in the spine or by any
-    stylesheet used by files in the spine.
+    Remove images that are not referenced by any HTML file, by any stylesheet
+    used by an HTML file, directly or via @import, or by any SVG image that is
+    itself referenced. The cover image and images that are in the spine, such
+    as SVG pages, are never removed.
     """
     report = report or (lambda x: x)
-    from calibre.ebooks.oeb.polish.container import OEB_STYLES
+    from calibre.ebooks.oeb.base import SVG_MIME
+    from calibre.ebooks.oeb.polish.container import OEB_DOCS, OEB_STYLES
+    from calibre.ebooks.oeb.polish.cover import get_raster_cover_name
     from calibre.ebooks.oeb.polish.report import safe_href_to_name
 
-    # Collect spine document names
-    spine_docs = {name for name, _ in container.spine_names}
-
-    # Collect stylesheets referenced by spine documents
-    used_stylesheets: set[str] = set()
-    for name in spine_docs:
-        if not container.exists(name):
-            continue
-        root = cast('_Element', container.parsed(name))  # spine items are HTML, parsed into lxml trees
-        for link in root.xpath('//*[local-name()="link" and @href]'):
-            sname = safe_href_to_name(container, link.get('href'), name)
-            if sname and container.exists(sname):
-                mt = container.mime_map.get(sname, '')
-                if mt in OEB_STYLES:
-                    used_stylesheets.add(sname)
-
-    # Collect all images referenced by spine docs and their stylesheets
-    relevant_sources = spine_docs | used_stylesheets
     referenced_images: set[str] = set()
-    for source_name in relevant_sources:
-        if not container.exists(source_name):
-            continue
+    if cover := get_raster_cover_name(container):
+        referenced_images.add(cover)
+    # Start from all HTML files, not just those in the spine, as files such as
+    # the EPUB 3 navigation document need not be in the spine
+    pending = [name for name, mt in container.mime_map.items() if mt in OEB_DOCS and container.exists(name)]
+    # Images in the spine, such as EPUB 3 SVG content documents, are pages of the book
+    for name, _linear in container.spine_names:
+        if container.mime_map.get(name, '').startswith('image/'):
+            referenced_images.add(name)
+            if container.mime_map[name] == SVG_MIME and name not in pending:
+                pending.append(name)
+    seen = set(pending)
+    while pending:
+        source_name = pending.pop()
+        if container.mime_map.get(source_name) == SVG_MIME and container.parsed_svg(source_name) is None:
+            # Cannot tell which images this SVG references, so be safe
+            report(_('Failed to parse the SVG image {}, not removing any images, as it might reference them').format(source_name))
+            return False
         for href, _line_number, _offset in container.iterlinks(source_name):
             target = safe_href_to_name(container, href, source_name)
-            if target and container.exists(target):
-                mt = container.mime_map.get(target, '')
-                if mt and mt.startswith('image/'):
-                    referenced_images.add(target)
+            if not target or not container.exists(target):
+                continue
+            mt = container.mime_map.get(target, '')
+            if mt.startswith('image/'):
+                referenced_images.add(target)
+            if (mt in OEB_STYLES or mt == SVG_MIME) and target not in seen:
+                seen.add(target)
+                pending.append(target)
 
     # Find all images in the container and remove unused ones
     all_images = {name for name, mt in container.mime_map.items() if mt.startswith('image/') and container.exists(name)}

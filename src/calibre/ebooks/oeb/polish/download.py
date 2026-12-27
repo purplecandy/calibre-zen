@@ -7,20 +7,20 @@ import posixpath
 import re
 import shutil
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
 from io import BytesIO
-from multiprocessing.dummy import Pool
 from tempfile import NamedTemporaryFile
 from typing import IO, TYPE_CHECKING, Literal, TypeGuard
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from lxml import etree
 
 from calibre import as_unicode, browser
 from calibre import sanitize_file_name as sanitize_file_name_base
 from calibre.constants import iswindows
-from calibre.ebooks.oeb.base import OEB_DOCS, OEB_STYLES, barename, iterlinks
+from calibre.ebooks.oeb.base import OEB_DOCS, OEB_STYLES, SVG_MIME, barename, iterlinks
 from calibre.ebooks.oeb.polish.utils import guess_type
 from calibre.ptempfile import TemporaryDirectory
 from calibre.web import get_download_filename_from_response
@@ -51,8 +51,13 @@ def is_external(url: str | None) -> TypeGuard[str]:
 
 
 def iterhtmllinks(container: Container, name: str) -> Iterator[tuple[_Element, str | None, str]]:
-    root = container.parsed(name)
-    assert isinstance(root, etree._Element)  # only called for HTML files, parsed into lxml trees
+    if container.mime_map.get(name) == SVG_MIME:
+        if (root := container.parsed_svg(name)) is None:
+            return
+    else:
+        parsed = container.parsed(name)
+        assert isinstance(parsed, etree._Element)  # only called for HTML files, parsed into lxml trees
+        root = parsed
     for el, attr, link, pos in iterlinks(root):
         eltag = el.tag
         assert isinstance(eltag, str)  # iterlinks() only yields elements from iter('*')
@@ -65,7 +70,7 @@ def get_external_resources(container: Container) -> dict[str, list[str]]:
     ans: defaultdict[str, list[str]] = defaultdict(list)
     for name, media_type in container.mime_map.items():
         if container.has_name(name) and container.exists(name):
-            if media_type in OEB_DOCS:
+            if media_type in OEB_DOCS or media_type == SVG_MIME:
                 for el, attr, link in iterhtmllinks(container, name):
                     ans[link].append(name)
             elif media_type in OEB_STYLES:
@@ -133,7 +138,7 @@ def download_one(tdir: str, timeout: float, progress_report: ProgressReport, dat
                 path = unquote(purl.path)
                 if iswindows and path.startswith('/'):
                     path = path[1:]
-                src = open(path, 'rb')  # ruff: ignore[open-file-with-context-handler]
+                src = open(path, 'rb')  # ruff: ignore[open-file-without-context-manager]
                 filename = os.path.basename(path)
                 sz = (src.seek(0, os.SEEK_END), src.tell(), src.seek(0))[1]
             elif purl.scheme == 'data':
@@ -185,19 +190,82 @@ def download_external_resources(
     failures: dict[str, str] = {}
     replacements: dict[str, str] = {}
     data_uri_map: dict[bytes, str] = {}
-    with TemporaryDirectory('editor-download') as tdir:
-        pool = Pool(10)
-        with closing(pool):
-            for ok, result in pool.imap_unordered(partial(download_one, tdir, timeout, progress_report, data_uri_map), urls):
-                if ok:
-                    url, suggested_filename, downloaded_file, mt = result
-                    with open(downloaded_file, 'rb') as src:
-                        name = container.add_file(suggested_filename, src, mt, modify_name_if_needed=True)
-                    replacements[url] = name
-                else:
-                    url, err = result
-                    failures[url] = err
+    # Use concurrent.futures rather than multiprocessing.dummy as the latter
+    # creates multiprocessing semaphores which need the multiprocessing
+    # resource tracker process to be launched.
+    with TemporaryDirectory('editor-download') as tdir, ThreadPoolExecutor(max_workers=10) as pool:
+        for res in pool.map(partial(download_one, tdir, timeout, progress_report, data_uri_map), urls):
+            if res[0]:
+                url, suggested_filename, downloaded_file, mt = res[1]
+                with open(downloaded_file, 'rb') as src:
+                    name = container.add_file(suggested_filename, src, mt, modify_name_if_needed=True)
+                if mt in OEB_STYLES and urlparse(url).scheme in ('http', 'https', 'ftp', 'file'):
+                    # Relative URLs in the stylesheet were relative to its
+                    # original location, make them absolute so that they
+                    # are detected as external resources and downloaded
+                    container.replace_links(name, absolutizer(url))
+                replacements[url] = name
+            else:
+                url, err = res[1]
+                failures[url] = err
     return replacements, failures
+
+
+def downloaded_stylesheets(container: Container, replacements: Mapping[str, str]) -> set[str]:
+    "The names of the stylesheets in replacements, as returned by :func:`download_external_resources`"
+    return {name for name in replacements.values() if container.mime_map.get(name) in OEB_STYLES}
+
+
+def download_stylesheet_resources(
+    container: Container,
+    stylesheet_names: Iterable[str],
+    timeout: float = 60,
+    progress_report: ProgressReport = lambda url, done, total: None,
+    max_rounds: int = 5,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """
+    Download the external resources, such as images and fonts, referred to by
+    the specified stylesheets, which must have been previously downloaded by
+    :func:`download_external_resources`, and replace the links to them in the
+    stylesheets. Any stylesheets downloaded in turn, via @import, are
+    processed the same way, up to max_rounds times. Returns the replacements
+    and failures, in the same format as :func:`download_external_resources`.
+    """
+    replacements: dict[str, str] = {}
+    failures: dict[str, str] = {}
+    names = set(stylesheet_names)
+    for i in range(max_rounds):
+        if not names:
+            break
+        urls: dict[str, list[str]] = {}
+        for url, referrers in get_external_resources(container).items():
+            if url not in replacements and url not in failures:
+                referrers = [x for x in referrers if x in names]
+                if referrers:
+                    urls[url] = referrers
+        if not urls:
+            break
+        round_replacements, round_failures = download_external_resources(container, urls, timeout=timeout, progress_report=progress_report)
+        replacements.update(round_replacements)
+        failures.update(round_failures)
+        replace_resources(container, urls, round_replacements)
+        names = downloaded_stylesheets(container, round_replacements)
+    return replacements, failures
+
+
+class absolutizer:
+    file_type: str  # set by Container.replace_links()
+
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url
+        self.replaced = False
+
+    def __call__(self, url: str) -> str:
+        if not url or url.startswith('#') or urlparse(url).scheme:
+            return url
+        ans = urljoin(self.base_url, url)
+        self.replaced |= ans != url
+        return ans
 
 
 class replacer:

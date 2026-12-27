@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # License: GPLv3 Copyright: 2010, Kovid Goyal <kovid@kovidgoyal.net>
 
-import codecs
+import io
 import re
 from typing import IO, TYPE_CHECKING, cast
 
@@ -9,7 +9,6 @@ from calibre import force_unicode
 from calibre.ebooks.BeautifulSoup import BeautifulSoup
 from calibre.ebooks.chardet import xml_to_unicode
 from calibre.ebooks.metadata import MetaInformation, string_to_authors
-from calibre.ptempfile import TemporaryFile
 from calibre.utils.localization import _
 from calibre.utils.logging import default_log
 
@@ -39,14 +38,14 @@ def _detag(tag: Tag | str | None) -> str:
 
 
 def _metadata_from_table(soup: Soup, searchfor: str) -> str | None:
-    td = soup.find('td', text=re.compile(searchfor, flags=re.I))
+    td = soup.find('td', string=re.compile(searchfor, flags=re.IGNORECASE))
     if td is None:
         return None
     td = td.parent
     assert td is not None  # an element found in the soup always has a parent
     # there appears to be multiple ways of structuring the metadata
     # on the home page. cue some nasty special-case hacks...
-    if re.match(r'^\s*' + searchfor + r'\s*$', td.decode_contents(), flags=re.I):
+    if re.match(r'^\s*' + searchfor + r'\s*$', td.decode_contents(), flags=re.IGNORECASE):
         meta = _detag(td.findNextSibling('td'))
         return re.sub(r'^:', '', meta).strip()
     else:
@@ -55,7 +54,7 @@ def _metadata_from_table(soup: Soup, searchfor: str) -> str | None:
 
 
 def _metadata_from_span(soup: Soup, searchfor: str) -> str | None:
-    span = soup.find('span', {'class': re.compile(searchfor, flags=re.I)})
+    span = soup.find('span', {'class': re.compile(searchfor, flags=re.IGNORECASE)})
     if span is None:
         return None
     # this metadata might need some cleaning up still :/
@@ -99,7 +98,7 @@ def _get_cover(soup: Soup, rdr: CHMReader) -> bytes | None:
     ans = None
     try:
         # find() returning None raises the TypeError handled below
-        ans = cast('str', soup.find('img', alt=re.compile(r'cover', flags=re.I))['src'])  # ty: ignore[not-subscriptable]
+        ans = cast('str', soup.find('img', alt=re.compile(r'cover', flags=re.IGNORECASE))['src'])  # ty: ignore[not-subscriptable]
     except TypeError:
         # meeehh, no handy alt-tag goodness, try some hackery
         # the basic idea behind this is that in general, the cover image
@@ -129,16 +128,14 @@ def _get_cover(soup: Soup, rdr: CHMReader) -> bytes | None:
     # this link comes from the internal html, which is in a subdir
     if ans is not None:
         try:
-            ans = rdr.GetFile(ans)
+            ans = rdr.get_file(ans)
         except Exception:
             ans = rdr.root + '/' + ans
             try:
-                ans = rdr.GetFile(ans)
+                ans = rdr.get_file(ans)
             except Exception:
                 ans = None
         if ans is not None:
-            import io
-
             from PIL import Image
 
             buf = io.BytesIO()
@@ -154,14 +151,7 @@ def get_metadata_from_reader(rdr: CHMReader) -> Metadata:
     raw = rdr.get_home()
     home = BeautifulSoup(xml_to_unicode(raw, strip_encoding_pats=True, resolve_entities=True)[0])
 
-    title = rdr.title
-    try:
-        x = rdr.GetEncoding()
-        codecs.lookup(x)
-        enc = x
-    except Exception:
-        enc = 'cp1252'
-    title = force_unicode(title, enc)
+    title = force_unicode(rdr.title, rdr.encoding_from_system_file or 'cp1252')
     authors = _get_authors(home)
     mi = MetaInformation(title, authors)
     publisher = _get_publisher(home)
@@ -182,10 +172,9 @@ def get_metadata_from_reader(rdr: CHMReader) -> Metadata:
 
 
 def get_metadata(stream: IO[bytes]) -> Metadata:
-    with TemporaryFile('_chm_metadata.chm') as fname:
-        with open(fname, 'wb') as f:
-            f.write(stream.read())
-        from calibre.ebooks.chm.reader import CHMReader
+    from calibre.ebooks.chm.reader import CHMReader
 
-        rdr = CHMReader(fname, default_log)
+    if not stream.seekable():
+        stream = io.BytesIO(stream.read())
+    with CHMReader(stream, default_log) as rdr:
         return get_metadata_from_reader(rdr)

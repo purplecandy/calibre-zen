@@ -1,4 +1,3 @@
-import re
 from typing import TYPE_CHECKING, cast
 
 from lxml.html import tostring
@@ -15,10 +14,6 @@ def build_doc(page: str | bytes) -> HtmlElement:
     page_unicode = xml_to_unicode(page, strip_encoding_pats=True)[0]
     doc = cast('HtmlElement', document_fromstring(page_unicode))  # parsed with the lxml.html parser
     return doc
-
-
-def js_re(src: str, pattern: str, flags: int, repl: str) -> str:
-    return re.compile(pattern, flags).sub(src, repl.replace('$', '\\'))
 
 
 def normalize_entities(cur_title: str) -> str:
@@ -45,7 +40,7 @@ def norm_title(title: str) -> str:
 
 def get_title(doc: HtmlElement) -> str:
     try:
-        title = doc.find('.//title').text  # ty: ignore[unresolved-attribute] a missing title is handled by the except clause
+        title = doc.find('.//title').text  # ty: ignore[missing-union-attribute] a missing title is handled by the except clause
     except AttributeError:
         title = None
     if not title:
@@ -62,7 +57,7 @@ def add_match(collection: set[str], text: str, orig: str) -> None:
 
 
 def shorten_title(doc: HtmlElement) -> str:
-    title = doc.find('.//title').text  # ty: ignore[unresolved-attribute] raises AttributeError if there is no <title>
+    title = doc.find('.//title').text  # ty: ignore[missing-union-attribute] raises AttributeError if there is no <title>
     if not title:
         return ''
 

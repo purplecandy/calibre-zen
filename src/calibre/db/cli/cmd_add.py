@@ -12,7 +12,8 @@ from calibre.db.adding import cdb_find_in_dir, cdb_recursive_find, compile_rule,
 from calibre.db.utils import find_identical_books
 from calibre.ebooks.metadata import MetaInformation, string_to_authors
 from calibre.ebooks.metadata.book.serialize import read_cover, serialize_cover
-from calibre.ebooks.metadata.meta import get_metadata, metadata_from_formats
+from calibre.ebooks.metadata.meta import get_metadata, metadata_from_formats, opf_cover_path
+from calibre.ebooks.metadata.opf import get_metadata as get_opf_metadata
 from calibre.ptempfile import TemporaryDirectory
 from calibre.srv.changes import books_added, formats_added
 from calibre.srv.utils import is_recipe_fmt
@@ -39,7 +40,7 @@ def empty(db: Cache, notify_changes: Callable[[ChangeEvent], None] | None, is_re
     mi = args[0]
     ids, duplicates = db.add_books([(mi, {})])
     if is_remote:
-        notify_changes(books_added(ids))  # ty: ignore[call-non-callable]
+        notify_changes(books_added(ids))  # ty: ignore[not-callable]
     db.dump_metadata(book_ids=ids)
     return ids, bool(duplicates)
 
@@ -126,9 +127,9 @@ def do_adding(
             db.update_data_for_find_identical_books(book_id, identical_books_data)
 
     if is_remote:
-        notify_changes(books_added(added_ids))  # ty: ignore[call-non-callable]
+        notify_changes(books_added(added_ids))  # ty: ignore[not-callable]
         if updated_ids:
-            notify_changes(formats_added({book_id: tuple(format_map) for book_id in updated_ids}))  # ty: ignore[call-non-callable]
+            notify_changes(formats_added({book_id: tuple(format_map) for book_id in updated_ids}))  # ty: ignore[not-callable]
     db.dump_metadata(book_ids=added_ids | updated_ids)
     return added_ids, updated_ids, duplicates
 
@@ -360,15 +361,15 @@ def do_add(
                 for fmt in formats:
                     if fmt.lower().endswith('.opf'):
                         with open(fmt, 'rb') as f:
-                            mi = get_metadata(f, stream_type='opf')
-                            if mi.cover_data[1]:
-                                cover_data = mi.cover_data[1]
-                            elif mi.cover:
-                                try:
-                                    with open(mi.cover, 'rb') as f:
-                                        cover_data = f.read()
-                                except OSError:
-                                    pass
+                            mi = get_opf_metadata(f)[0]
+                        if mi.cover_data[1]:
+                            cover_data = mi.cover_data[1]
+                        elif cpath := opf_cover_path(mi, fmt):
+                            try:
+                                with open(cpath, 'rb') as f:
+                                    cover_data = f.read()
+                            except OSError:
+                                pass
 
                 book_title, ids, mids, dups = cast(
                     'tuple[str | None, Iterable[int], Iterable[int], bool]',
@@ -417,7 +418,9 @@ def option_parser(get_parser: Callable[[str], OptionParser], args: Sequence[str]
 %prog add [options] file1 file2 file3 ...
 
 Add the specified files as books to the database. You can also specify folders, see
-the folder related options below.
+the folder related options below. Note that the options to set metadata, such as
+--title, --authors, --tags, --languages, etc. are ignored for books added from folders.
+To set metadata, specify the individual files instead.
 '''
         )
     )
@@ -440,10 +443,21 @@ the folder related options below.
             'If books with similar titles and authors are found, merge the incoming formats (files) automatically into'
             ' existing book records. A value of "ignore" means duplicate formats are discarded. A value of'
             ' "overwrite" means duplicate formats in the library are overwritten with the newly added files.'
-            ' A value of "new_record" means duplicate formats are placed into a new book record.'
+            ' A value of "new_record" means that if any of the incoming formats already exist in the matching book record,'
+            ' a new book record is created containing all the incoming formats. Incoming formats that are not already'
+            ' present are also added to the existing book record.'
         ),
     )
-    parser.add_option('-e', '--empty', action='store_true', default=False, help=_('Add an empty book (a book with no formats)'))
+    parser.add_option(
+        '-e',
+        '--empty',
+        action='store_true',
+        default=False,
+        help=_(
+            'Add an empty book (a book with no formats). This always creates a new book record, even if a book'
+            ' with the same title and authors already exists. The {0} and {1} options have no effect with {2}.'
+        ).format('--duplicates', '--automerge', '--empty'),
+    )
     parser.add_option('-t', '--title', default=None, help=_('Set the title of the added book(s)'))
     parser.add_option('-a', '--authors', default=None, help=_('Set the authors of the added book(s)'))
     parser.add_option('-i', '--isbn', default=None, help=_('Set the ISBN of the added book(s)'))
@@ -455,8 +469,22 @@ the folder related options below.
         help=_('Set the identifiers for this book, e.g. -I asin:XXX -I isbn:YYY'),
     )
     parser.add_option('-T', '--tags', default=None, help=_('Set the tags of the added book(s)'))
-    parser.add_option('-s', '--series', default=None, help=_('Set the series of the added book(s)'))
-    parser.add_option('-S', '--series-index', default=1.0, type=float, help=_('Set the series number of the added book(s)'))
+    parser.add_option(
+        '-s',
+        '--series',
+        default=None,
+        help=_('Set the series of the added book(s). If you omit --series-index, the series number defaults to 1, replacing any series number in the file.'),
+    )
+    parser.add_option(
+        '-S',
+        '--series-index',
+        default=1.0,
+        type=float,
+        help=_(
+            'Set the series number of the added book(s). This option only takes effect when you also specify --series,'
+            ' even if the file already contains a series name.'
+        ),
+    )
     parser.add_option('-c', '--cover', default=None, help=_('Path to the cover to use for the added book'))
     parser.add_option(
         '-l',

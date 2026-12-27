@@ -154,7 +154,7 @@ class TestReaderSheets(ZenTestCase):
         import re
 
         with open(os.path.join(os.environ['CALIBRE_DEVELOP_FROM'], 'pyj', 'read_book', 'shortcuts.pyj')) as f:
-            known = set(re.findall(r"^    '([a-z_]+)': desc\(", f.read(), re.M))
+            known = set(re.findall(r"^    '([a-z_]+)': desc\(", f.read(), re.MULTILINE))
         used = set(re.findall(r"(?:shortcut|navigate)\('([a-z_]+)'\)", js))
         self.assertTrue(used)
         self.assertEqual(sorted(used - known), [])

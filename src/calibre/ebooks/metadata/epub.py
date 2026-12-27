@@ -14,6 +14,7 @@ from calibre.ebooks.metadata.opf import get_metadata as get_metadata_from_opf
 from calibre.ebooks.metadata.opf import set_metadata as set_metadata_opf
 from calibre.ebooks.metadata.opf2 import OPF
 from calibre.ptempfile import TemporaryDirectory
+from calibre.utils.filenames import is_existing_subpath
 from calibre.utils.imghdr import what as what_image_type
 from calibre.utils.localunzip import LocalZipFile
 from calibre.utils.xml_parse import safe_xml_fromstring
@@ -21,7 +22,7 @@ from calibre.utils.zipfile import BadZipfile, ZipFile, safe_replace
 
 if TYPE_CHECKING:
     import unittest
-    from collections.abc import Callable, Generator, Iterator
+    from collections.abc import Callable, Collection, Generator, Iterator
 
     from calibre.ebooks.metadata.book.base import Metadata
 
@@ -216,7 +217,10 @@ def render_cover(cpage: str | None, zf: ZipFile | LocalZipFile, reader: OCFReade
         with CurrentDir(tdir):
             zf.extractall()
             cpage = os.path.join(tdir, cpage)
-            if not os.path.exists(cpage):
+            # The cover page href comes from the untrusted OPF, ensure it
+            # does not point outside the extracted book (absolute paths, ../
+            # or symlinks)
+            if not is_existing_subpath(cpage, tdir):
                 return
 
             with suppress(Exception):
@@ -305,6 +309,7 @@ def set_metadata(
     force_identifiers: bool = False,
     add_missing_cover: bool = True,
     ftype: str = 'epub',
+    null_fields: Collection[str] = (),
 ) -> None:
     stream.seek(0)
     reader = get_zip_reader(stream, root=os.getcwd())
@@ -331,6 +336,7 @@ def set_metadata(
         force_identifiers=force_identifiers,
         add_missing_cover=add_missing_cover,
         ftype=ftype,
+        null_fields=null_fields,
     )
     cpath = None
     replacements: dict[str, bytes | IO[bytes]] = {}
@@ -405,6 +411,35 @@ def find_tests() -> unittest.TestSuite:
                     with self.subTest(label, damaged=damaged), self.assertRaisesRegex(EPubException, msg):
                         get_zip_reader(stream)
 
+        def test_epub_data_descriptors_without_central_directory(self) -> None:
+            from struct import pack
+            from zlib import compressobj, crc32
+
+            from calibre.utils.localunzip import DATA_DESCRIPTOR_SIG, HEADER_SIG, local_header_fmt
+
+            def entry(name: str, data: bytes, signed: bool) -> bytes:
+                # A deflated entry whose sizes and CRC are only in the data
+                # descriptor after it, which may or may not have its optional signature
+                c = compressobj(wbits=-15)
+                cdata = c.compress(data) + c.flush()
+                fname = name.encode()
+                header = pack(local_header_fmt, HEADER_SIG, 20, 1 << 3, ZIP_DEFLATED, 0, 0, 0, 0, 0, len(fname), 0)
+                desc = (DATA_DESCRIPTOR_SIG if signed else b'') + pack('<LLL', crc32(data), len(cdata), len(data))
+                return header + fname + cdata + desc
+
+            mimetype = OCF.MIMETYPE.encode()
+            mimetype_entry = pack(local_header_fmt, HEADER_SIG, 20, 0, ZIP_STORED, 0, 0, crc32(mimetype), len(mimetype), len(mimetype), 8, 0)
+            mimetype_entry += b'mimetype' + mimetype
+            for signed in (False, True):
+                with self.subTest(signed=signed):
+                    raw = mimetype_entry + entry(OCF.CONTAINER_PATH, container_xml('OPS/content.opf'), signed) + entry('OPS/content.opf', opf, signed)
+                    stream = io.BytesIO(raw)
+                    reader = get_zip_reader(stream)
+                    self.assertIsInstance(reader.archive, LocalZipFile)
+                    self.assertEqual(reader.archive.read('OPS/content.opf'), opf)
+                    mi = get_metadata(stream, extract_cover=False)
+                    self.assertEqual(mi.title, 'Recovery test')
+
         def test_html_cover_images_confined_to_root(self) -> None:
             from calibre.ebooks import extract_calibre_cover, extract_cover_from_embedded_svg
             from calibre.ptempfile import TemporaryDirectory
@@ -436,5 +471,29 @@ def find_tests() -> unittest.TestSuite:
                         self.assertIsNone(func(make('../../secret.png'), text_dir, default_log, root=root))
                         self.assertIsNone(func(make(outside), text_dir, default_log, root=root))
                         self.assertIsNone(func(make('../images/cover.png'), text_dir, default_log))
+
+                # The text alternative of the image in calibre generated SVG
+                # cover pages does not prevent extracting the cover
+                titled = svg('../images/cover.png').replace('<image ', '<title>A Book</title><desc>Cover</desc><image ')
+                self.assertEqual(extract_cover_from_embedded_svg(titled, text_dir, default_log, root=root), png)
+                extra = svg('../images/cover.png').replace('<image ', '<rect width="1"/><image ')
+                self.assertIsNone(extract_cover_from_embedded_svg(extra, text_dir, default_log, root=root))
+
+        def test_render_cover_confined_to_root(self) -> None:
+            from calibre.ptempfile import TemporaryDirectory
+
+            jpeg = b'\xff\xd8\xff\xe0\0\x10JFIF\0' + b'\0' * 32
+            stream = io.BytesIO()
+            with ZipFile(stream, 'w') as zf:
+                zf.writestr('OPS/cover.jpg', jpeg)
+            with TemporaryDirectory() as tdir:
+                secret = os.path.join(tdir, 'secret.jpg')
+                with open(secret, 'wb') as f:
+                    f.write(jpeg)
+                zf = ZipFile(stream)
+                self.assertEqual(render_cover('OPS/cover.jpg', zf), jpeg)
+                self.assertIsNone(render_cover(secret, zf))
+                self.assertIsNone(render_cover('../' * 64 + secret.lstrip('/'), zf))
+                self.assertIsNone(render_cover('OPS/missing.jpg', zf))
 
     return unittest.defaultTestLoader.loadTestsFromTestCase(TestEPUBMetadata)

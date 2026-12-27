@@ -16,6 +16,9 @@ from operator import attrgetter
 from typing import TYPE_CHECKING, Literal, Never, Self, cast, overload
 from urllib.parse import urldefrag, urljoin, urlparse, urlunparse
 
+from kgcss import RuleType, Selector, SelectorError, Stylesheet, parse_stylesheet, replace_urls_in_text
+from kgcss import compat as css_compat
+from kgcss import resolve_imports as resolve_css_imports
 from lxml import etree, html
 
 from calibre import as_unicode, force_unicode, get_types_map
@@ -24,7 +27,6 @@ from calibre.ebooks.chardet import xml_to_unicode
 from calibre.ebooks.conversion.preprocess import CSSPreProcessor
 from calibre.ebooks.oeb.parse_utils import XHTML, XHTML_NS, NotHTML, barename, is_element_list, is_str_list, namespace, parse_html
 from calibre.translations.dynamic import translate
-from calibre.utils.cleantext import clean_xml_chars
 from calibre.utils.icu import numeric_sort_key
 from calibre.utils.icu import title_case as icu_title
 from calibre.utils.localization import _, __, is_rtl_lang
@@ -37,16 +39,9 @@ if TYPE_CHECKING:
     from optparse import Values
     from typing import Protocol
 
-    from css_parser.css import CSSStyleSheet
-
     from calibre.ebooks.oeb.stylizer import StylizerRules
     from calibre.ebooks.oeb.transforms.flatcss import EmbedFontsCSSRules
     from calibre.utils.logging import Log
-
-    class HasCSSText(Protocol):
-        # Any css_parser object (stylesheet, rule, declaration, value, ...)
-        @property
-        def cssText(self) -> str | bytes: ...
 
     class OEBContainer(Protocol):
         # NullContainer, DirContainer, calibre.ebooks.lit.reader.LitContainer, ...
@@ -57,7 +52,7 @@ if TYPE_CHECKING:
     # The result of evaluating an XPath expression. List entries are tuples only for the namespace:: axis
     type XPathResult = bool | float | str | list[etree._Element | str | tuple[str, str]]
     # The content of a manifest item, see Manifest.Item.data
-    type ItemData = etree._Element | CSSStyleSheet | str | bytes
+    type ItemData = etree._Element | Stylesheet | str | bytes
     type NSRMap = Mapping[str, str | None]
 
 XML_NS = 'http://www.w3.org/XML/1998/namespace'
@@ -149,7 +144,7 @@ def CALIBRE(name: str) -> str:
     return f'{{{CALIBRE_NS}}}{name}'
 
 
-_css_url_re = re.compile(r'url\s*\([\'"]{0,1}(.*?)[\'"]{0,1}\)', re.I)
+_css_url_re = re.compile(r'url\s*\([\'"]{0,1}(.*?)[\'"]{0,1}\)', re.IGNORECASE)
 _css_import_re = re.compile(r'@import "(.*?)"')
 _archive_re = re.compile(r'[^ ]+')
 
@@ -227,11 +222,21 @@ self_closing_bad_tags = {
 }
 
 
-def css_text(x: HasCSSText) -> str:
-    ans = x.cssText
-    if isinstance(ans, bytes):
-        ans = ans.decode('utf-8', 'replace')
-    return ans
+def single_class_name(selector: Selector, allow_pseudo: bool = False) -> str | None:
+    """The class name of a selector that is a single class selector, such as
+    .x, or with allow_pseudo also .x:hover or .x::before. None for anything
+    else, and for invalid selectors."""
+    from kgcss.selectors import ClassSelector, PseudoClass, PseudoElement
+
+    try:
+        parts = tuple(selector.walk())
+    except SelectorError:
+        return None
+    if not parts or not isinstance(parts[0], ClassSelector):
+        return None
+    if any(not (allow_pseudo and isinstance(p, (PseudoClass, PseudoElement))) for p in parts[1:]):
+        return None
+    return parts[0].name
 
 
 def as_string_type(pat: str | bytes, for_unicode: bool) -> str | bytes:
@@ -279,6 +284,52 @@ def itercsslinks(raw: str) -> Iterator[tuple[str, int]]:
 
 
 _link_attrs = set(html.defs.link_attrs) | {XLINK('href'), 'poster', 'altimg'}  # type: ignore
+# Tags whose srcset attribute is a list of image candidates, see
+# https://html.spec.whatwg.org/multipage/images.html#srcset-attributes
+SRCSET_TAGS = frozenset(('img', 'source'))
+
+
+def iter_srcset(value: str) -> Iterator[tuple[str, int, str]]:
+    """Iterate over the image candidates in the value of a srcset attribute,
+    yielding (url, offset of url in value, descriptors) for each candidate."""
+    i, n = 0, len(value)
+    while i < n:
+        while i < n and (value[i].isspace() or value[i] == ','):
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not value[i].isspace():
+            i += 1
+        url, descriptors = value[start:i], ''
+        if url.endswith(','):
+            # A URL followed immediately by a comma has no descriptors
+            url = url.rstrip(',')
+        else:
+            end = value.find(',', i)
+            if end < 0:
+                end = n
+            descriptors = ' '.join(value[i:end].split())
+            i = end
+        if url:
+            yield url, start, descriptors
+
+
+def rewrite_srcset(value: str, link_repl_func: Callable[[str], str | None]) -> str | None:
+    """Rewrite the URLs of the image candidates in a srcset attribute value,
+    preserving their descriptors. Candidates for which link_repl_func returns
+    None are removed. Returns None if no candidates remain."""
+    candidates: list[str] = []
+    changed = False
+    for url, pos, descriptors in iter_srcset(value):
+        new_url = link_repl_func(url)
+        if new_url != url:
+            changed = True
+        if new_url is not None:
+            candidates.append(f'{new_url} {descriptors}' if descriptors else new_url)
+    if not changed:
+        return value
+    return ', '.join(candidates) or None
 
 
 def iterlinks(root: etree._Element, find_links_in_css: bool = True) -> Iterator[tuple[etree._Element, str | None, str, int]]:
@@ -321,6 +372,9 @@ def iterlinks(root: etree._Element, find_links_in_css: bool = True) -> Iterator[
             for attr in attribs:
                 if attr in _link_attrs:
                     yield (el, attr, attribs[attr], 0)
+            if tag in SRCSET_TAGS and (srcset := attribs.get('srcset')):
+                for url, pos, descriptors in iter_srcset(srcset):
+                    yield (el, 'srcset', url, pos)
 
         if not find_links_in_css:
             continue
@@ -384,14 +438,13 @@ def rewrite_links(root: etree._Element, link_repl_func: Callable[[str], str | No
     If the ``link_repl_func`` returns None, the attribute or
     tag text will be removed completely.
     """
-    from css_parser import CSSParser, log, replaceUrls
-
-    log.setLevel(logging.WARNING)
-    log.raiseExceptions = False
-
     if resolve_base_href:
         _resolve_base_href(root)
     for el, attrib, link, pos in iterlinks(root, find_links_in_css=False):
+        if attrib == 'srcset':
+            # Handled below, as replacing a candidate can change the
+            # offsets of the others
+            continue
         new_link = link_repl_func(link.strip())
         if new_link == link:
             continue
@@ -416,29 +469,26 @@ def rewrite_links(root: etree._Element, link_repl_func: Callable[[str], str | No
                 new = cur[:pos] + new_link + cur[pos + len(link) :]
                 el.attrib[attrib] = new
 
-    parser = CSSParser(raiseExceptions=False, log=_css_logger, fetcher=lambda x: (None, ''))
     for el in root.iter(etree.Element):
         try:
             tag = el.tag
         except UnicodeDecodeError:
             continue
 
+        if isinstance(tag, str) and (srcset := el.get('srcset')) and barename(tag).lower() in SRCSET_TAGS:
+            new_srcset = rewrite_srcset(srcset, link_repl_func)
+            if new_srcset is None:
+                del el.attrib['srcset']
+            elif new_srcset != srcset:
+                el.set('srcset', new_srcset)
+
         if tag in (XHTML('style'), SVG('style')) and el.text and (_css_url_re.search(el.text) is not None or '@import' in el.text):
-            stylesheet = parser.parseString(el.text, validate=False)
-            replaceUrls(stylesheet, link_repl_func)
-            repl = css_text(stylesheet)
-            el.text = '\n' + clean_xml_chars(repl) + '\n'
+            # A link replaced by None, which has no meaning in CSS, is left as it is
+            el.text = replace_urls_in_text(el.text, link_repl_func)
 
         text = el.get('style')
         if text and _css_url_re.search(text) is not None:
-            try:
-                stext = parser.parseStyle(text, validate=False)
-            except Exception:
-                # Parsing errors are raised by css_parser
-                continue
-            replaceUrls(stext, link_repl_func)
-            repl = css_text(stext).replace('\n', ' ').replace('\r', ' ')
-            el.set('style', repl)
+            el.set('style', replace_urls_in_text(text, link_repl_func, style_attribute=True))
 
 
 # Attributes whose values are space separated lists of ids of elements in the
@@ -606,7 +656,10 @@ def escape_cdata(root: etree._Element) -> None:
             elem.text = etree.CDATA(elem.text.replace(']]>', r'\]\]\>'))
 
 
-def serialize(data: etree._Element | str | bytes | HasCSSText | None, media_type: str, pretty_print: bool = False) -> bytes:
+def serialize(data: etree._Element | Stylesheet | css_compat.CSSStyleSheet | str | bytes | None, media_type: str, pretty_print: bool = False) -> bytes:
+    if isinstance(data, css_compat.CSSStyleSheet):
+        # The css_parser-style view of a stylesheet, from a plugin
+        data = css_compat.unwrap(data)
     if isinstance(data, etree._Element):
         is_oeb_doc = media_type in OEB_DOCS
         if is_oeb_doc:
@@ -620,14 +673,8 @@ def serialize(data: etree._Element | str | bytes | HasCSSText | None, media_type
         return ans
     if isinstance(data, str):
         return data.encode('utf-8')
-    if hasattr(data, 'cssText'):
-        from calibre.ebooks.oeb.polish.utils import setup_css_parser_serialization
-
-        setup_css_parser_serialization()
-        css = cast('HasCSSText', data).cssText
-        if isinstance(css, str):
-            css = css.encode('utf-8')
-        return css + b'\n'
+    if isinstance(data, Stylesheet):
+        return data.encode() + b'\n'
     return b'' if data is None else bytes(data)
 
 
@@ -1182,7 +1229,7 @@ class Manifest:
             self.href = self.path = urlnormalize(href)
             self.media_type = media_type
             self.fallback = fallback
-            self.override_css_fetch: Callable[[str], tuple[str | None, str | bytes | None]] | None = None
+            self.override_css_fetch: Callable[[str], tuple[str | None, str | bytes] | None] | None = None
             self.resolve_css_imports = True
             self.spine_position: int | None = None
             self.linear: bool | str | bytes = True
@@ -1205,7 +1252,7 @@ class Manifest:
             orig_data = data
             fname = urlunquote(self.href)
             self.oeb.log.debug('Parsing', fname, '...')
-            self.oeb.html_preprocessor.current_href = self.href  # ty: ignore[unresolved-attribute] HTMLPreProcessor attribute (or set on the default function)
+            self.oeb.html_preprocessor.current_href = self.href  # ty: ignore[missing-attribute] HTMLPreProcessor attribute (or set on the default function)
             try:
                 root = parse_html(
                     data,
@@ -1239,39 +1286,28 @@ class Manifest:
 
             return self._parse_xhtml(convert_markdown(self.oeb.decode(data), title=title))
 
-        def _parse_css(self, data: str | bytes) -> CSSStyleSheet:
-            from css_parser import CSSParser, log, resolveImports
-            from css_parser.css import CSSRule
-
-            log.setLevel(logging.WARNING)
-            log.raiseExceptions = False
+        def _parse_css(self, data: str | bytes) -> Stylesheet:
             self.oeb.log.debug('Parsing', self.href, '...')
-            data = self.oeb.decode(data)
-            data = self.oeb.css_preprocessor(data, add_namespace=False)
-            parser = CSSParser(loglevel=logging.WARNING, fetcher=self.override_css_fetch or self._fetch_css, log=_css_logger)
-            data = parser.parseString(data, href=self.href, validate=False)
+            text = self.oeb.css_preprocessor(self.oeb.decode(data), add_namespace=False)
+            sheet = parse_stylesheet(text, href=self.href, log=_css_logger, fetcher=self.override_css_fetch or self._fetch_css)
             if self.resolve_css_imports:
-                data = resolveImports(data)
-            for rule in tuple(data.cssRules.rulesOfType(CSSRule.PAGE_RULE)):
-                data.cssRules.remove(rule)
-            return data
+                sheet = resolve_css_imports(sheet)
+            for rule in tuple(sheet.rules.of_type(RuleType.PAGE)):
+                sheet.delete_rule(rule)
+            return sheet
 
-        def _fetch_css(self, path: str) -> tuple[str | None, str | bytes | None]:
+        def _fetch_css(self, path: str) -> tuple[str | None, str] | None:
             hrefs = self.oeb.manifest.hrefs
             if path not in hrefs:
                 self.oeb.logger.warn(f'CSS import of missing file {path!r}')
-                return None, None
+                return None
             item = hrefs[path]
             if item.media_type not in OEB_STYLES:
                 self.oeb.logger.warn(f'CSS import of non-CSS file {path!r}')
-                return None, None
-            from css_parser.css import CSSStyleSheet
-
+                return None
             sheet = item.data
-            assert isinstance(sheet, CSSStyleSheet)  # item.media_type is in OEB_STYLES
-            data = sheet.cssText
-            enc = None if isinstance(data, str) else 'utf-8'
-            return enc, data
+            assert isinstance(sheet, Stylesheet)  # item.media_type is in OEB_STYLES
+            return None, sheet.css_text
 
         # }}}
 
@@ -1290,8 +1326,8 @@ class Manifest:
               convert and return as an lxml.etree element in the XHTML
               namespace.
             - XML content is parsed and returned as an lxml.etree element.
-            - CSS and CSS-variant content is parsed and returned as a css_parser
-              CSS DOM stylesheet.
+            - CSS and CSS-variant content is parsed and returned as a kgcss
+              Stylesheet.
             - All other content is returned as a :class:`str` or :class:`bytes`
               object with no special parsing.
             """
@@ -1362,8 +1398,8 @@ class Manifest:
                 return xml2text(data, pretty_print=self.oeb.pretty_print)
             if isinstance(data, str):
                 return data
-            if data is not None and not isinstance(data, bytes) and hasattr(data, 'cssText'):
-                return css_text(data)
+            if isinstance(data, Stylesheet):
+                return data.css_text
             return str(data)
 
         @property
@@ -1882,18 +1918,6 @@ class TOC:
     def __getitem__(self, index: int) -> TOC:
         return self.nodes[index]
 
-    def autolayer(self) -> None:
-        """Make sequences of children pointing to the same content file into
-        children of the first node referencing that file.
-        """
-        prev = None
-        for node in list(self.nodes):
-            if prev and urldefrag(prev.href)[0] == urldefrag(node.href)[0]:
-                self.nodes.remove(node)
-                prev.nodes.append(node)
-            else:
-                prev = node
-
     def depth(self) -> int:
         """The maximum depth of the navigation tree rooted at this node."""
         try:
@@ -1944,29 +1968,25 @@ class TOC:
         Ensure that all nodes with the same play_order have the same href and
         with different play_orders have different hrefs.
         """
-
-        def po_node(n: TOC) -> TOC | None:
-            for x in self.iter():
-                if x is n:
-                    return
-                if x.play_order == n.play_order:
-                    return x
-
-        def href_node(n: TOC) -> TOC | None:
-            for x in self.iter():
-                if x is n:
-                    return
-                if x.href == n.href:
-                    return x
-
-        for x in self.iter():
-            y = po_node(x)
-            if y is not None:
-                if x.href != y.href:
-                    x.play_order = getattr(href_node(x), 'play_order', self.next_play_order())
-            y = href_node(x)
+        # Maps from play_order/href to the first node (in iteration order)
+        # having it, so that this is O(N) rather than O(N^2). Only the node
+        # currently being processed is modified, so the maps stay accurate.
+        po_map: dict[int, TOC] = {}
+        href_map: dict[str | None, TOC] = {}
+        nodes = tuple(self.iter())
+        next_play_order = max(x.play_order for x in nodes) + 1
+        for x in nodes:
+            y = po_map.get(x.play_order)
+            if y is not None and x.href != y.href:
+                y = href_map.get(x.href)
+                if y is None:
+                    x.play_order = next_play_order
+                    next_play_order += 1
+            y = href_map.get(x.href)
             if y is not None:
                 x.play_order = y.play_order
+            po_map.setdefault(x.play_order, x)
+            href_map.setdefault(x.href, x)
 
 
 class PageList:

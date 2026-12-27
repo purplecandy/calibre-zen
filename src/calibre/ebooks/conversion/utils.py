@@ -5,7 +5,7 @@ import re
 from math import ceil
 from typing import TYPE_CHECKING
 
-from calibre.ebooks.conversion.preprocess import Dehyphenator, DocAnalysis
+from calibre.ebooks.conversion.preprocess import Dehyphenator, DocAnalysis, SpellingDictionary, anchors_for_ids, id_attr_pat
 from calibre.utils.logging import default_log
 from calibre.utils.wordcount import get_wordcount_obj
 
@@ -17,8 +17,9 @@ if TYPE_CHECKING:
 
 
 class HeuristicProcessor:
-    def __init__(self, extra_opts: Values | OptionValues | None = None, log: Log | None = None) -> None:
+    def __init__(self, extra_opts: Values | OptionValues | None = None, log: Log | None = None, spelling_dictionary: SpellingDictionary | None = None) -> None:
         self.log = default_log if log is None else log
+        self.spelling_dictionary = SpellingDictionary(self.log) if spelling_dictionary is None else spelling_dictionary
         self.html_preprocess_sections = 0
         self.found_indents = 0
         self.extra_opts = extra_opts
@@ -90,14 +91,13 @@ class HeuristicProcessor:
         span = match.group('span')
         self.found_indents = self.found_indents + 1
         if pstyle:
-            if pstyle.lower().find('style') != -1:
-                pstyle = re.sub(r'"$', '; text-indent:3%"', pstyle)
-            else:
+            pstyle, num = re.subn(r'''(\sstyle\s*=\s*(["']))(.*?)\2''', r'\1\3; text-indent:3%\2', pstyle, count=1, flags=re.IGNORECASE | re.DOTALL)
+            if not num:
                 pstyle = pstyle + ' style="text-indent:3%"'
             if not span:
-                return '<' + tag + ' ' + pstyle + '>'
+                return '<' + tag + pstyle + '>'
             else:
-                return '<' + tag + ' ' + pstyle + '>' + span
+                return '<' + tag + pstyle + '>' + span
         elif not span:
             return '<' + tag + ' style="text-indent:3%">'
         else:
@@ -488,16 +488,17 @@ class HeuristicProcessor:
         """
 
         def style_unwrap(match: re.Match[str]) -> str:
-            style_close = match.group('style_close')
-            style_open = match.group('style_open')
-            if style_open and style_close:
-                return style_close + ' ' + style_open
-            elif style_open and not style_close:
-                return ' ' + style_open
-            elif not style_open and style_close:
-                return style_close + ' '
-            else:
-                return ' '
+            style_close = match.group('style_close') or ''
+            style_open = match.group('style_open') or ''
+            # Preserve the ids of removed tags, as they may be link targets,
+            # for example, the page anchors used by the Table of Contents in
+            # PDF conversion. style_open is kept, so ignore its id.
+            removed = match.group()
+            if style_open:
+                start, end = match.span('style_open')
+                start, end = start - match.start(), end - match.start()
+                removed = removed[:start] + removed[end:]
+            return style_close + ' ' + anchors_for_ids(removed) + style_open
 
         # define the pieces of the regex
         # (?<!\&\w{4});) is a semicolon not part of an entity
@@ -558,13 +559,21 @@ class HeuristicProcessor:
             html = add_markup.sub(r'</p>\n<p>', html)
         return html
 
-    def arrange_htm_line_endings(self, html: str) -> str:
+    def arrange_htm_line_endings(self, html: str, keep_leading_nbsp: bool = False) -> str:
         html = re.sub(r'\s*</(?P<tag>p|div)>', r'</\g<tag>' + '>\n', html)
-        html = re.sub(r'\s*<(?P<tag>p|div)(?P<style>[^>]*)>\s*', r'\n<\g<tag>\g<style>' + '>', html)
+        # Optionally keep non-breaking spaces at the start of paragraphs so that
+        # fix_nbsp_indents() can convert them to indents
+        trailing_space = r'[^\S\u00a0]*' if keep_leading_nbsp else r'\s*'
+        html = re.sub(r'\s*<(?P<tag>p|div)(?P<style>[^>]*)>' + trailing_space, r'\n<\g<tag>\g<style>' + '>', html)
         return html
 
+    def strip_leading_paragraph_space(self, html: str) -> str:
+        # Remove any spaces at the start of paragraphs that were kept by
+        # arrange_htm_line_endings() but not converted to indents
+        return re.sub(r'<(?P<tag>p|div)(?P<style>[^>]*)>\s+', r'<\g<tag>\g<style>' + '>', html)
+
     def fix_nbsp_indents(self, html: str) -> str:
-        txtindent = re.compile(r'<(?P<tagtype>p|div)(?P<formatting>[^>]*)>\s*(?P<span>(<span[^>]*>\s*)+)?\s*(\u00a0){2,}', re.IGNORECASE)
+        txtindent = re.compile(r'<(?P<tagtype>p|div)(?P<formatting>(?:\s[^>]*)?)>\s*(?P<span>(<span[^>]*>\s*)+)?\s*(\u00a0){2,}', re.IGNORECASE)
         html = txtindent.sub(self.insert_indent, html)
         if self.found_indents > 1:
             self.log.debug('replaced ' + str(self.found_indents) + ' nbsp indents with inline styles')
@@ -679,7 +688,15 @@ class HeuristicProcessor:
             elif content.find('scenebreak') != -1:
                 return content
             else:
-                content = re.sub(r'(?i)<h(?P<hnum>\d+)[^>]*>', r'\n\n<h\g<hnum> style="' + top_margin + bottom_margin + '">', content)
+
+                def restyle_heading(m: re.Match[str]) -> str:
+                    # Keep the id as it may be a link target, for example, the
+                    # page anchors used by the Table of Contents in PDF conversion
+                    idm = id_attr_pat.search(m.group())
+                    id_attr = f' id={idm.group(1)}{idm.group(2)}{idm.group(1)}' if idm else ''
+                    return f'\n\n<h{m.group("hnum")}{id_attr} style="{top_margin}{bottom_margin}">'
+
+                content = re.sub(r'(?i)<h(?P<hnum>\d+)[^>]*>', restyle_heading, content)
             return content
 
         html = blanks_around_headings.sub(merge_header_whitespace, html)
@@ -927,7 +944,8 @@ class HeuristicProcessor:
             html = self.abbyy_processor(html)
 
         # Arrange line feeds and </p> tags so the line_length and no_markup functions work correctly
-        html = self.arrange_htm_line_endings(html)
+        fix_indents = bool(getattr(self.extra_opts, 'fix_indents', False))
+        html = self.arrange_htm_line_endings(html, keep_leading_nbsp=fix_indents)
         # self.dump(html, 'after_arrange_line_endings')
         if self.cleanup_required():
             # ##### Check Markup ######
@@ -941,8 +959,9 @@ class HeuristicProcessor:
                 html = self.markup_pre(html)
 
         # Replace series of non-breaking spaces with text-indent
-        if getattr(self.extra_opts, 'fix_indents', False):
+        if fix_indents:
             html = self.fix_nbsp_indents(html)
+            html = self.strip_leading_paragraph_space(html)
 
         if self.cleanup_required():
             # fix indents must run before this step, as it removes non-breaking spaces
@@ -1004,7 +1023,7 @@ class HeuristicProcessor:
                 # Dehyphenate with line length limiters
                 _extra_opts = self.extra_opts
                 assert _extra_opts is not None
-                dehyphenator = Dehyphenator(_extra_opts.verbose, self.log)
+                dehyphenator = Dehyphenator(_extra_opts.verbose, self.log, self.spelling_dictionary)
                 html = dehyphenator(html, 'html', length)
                 html = self.punctuation_unwrap(length, html, 'html')
 
@@ -1013,7 +1032,7 @@ class HeuristicProcessor:
             self.log.debug('Fixing hyphenated content')
             _extra_opts2 = self.extra_opts
             assert _extra_opts2 is not None
-            dehyphenator = Dehyphenator(_extra_opts2.verbose, self.log)
+            dehyphenator = Dehyphenator(_extra_opts2.verbose, self.log, self.spelling_dictionary)
             html = dehyphenator(html, 'html_cleanup', length)
             html = dehyphenator(html, 'individual_words', length)
 

@@ -69,9 +69,9 @@ def is_date_undefined(qt_or_dt: date | QDate | QDateTime | None) -> bool:
         return True
     if hasattr(d, 'toString'):
         if hasattr(d, 'date'):
-            d = d.date()  # ty: ignore[call-non-callable]
+            d = d.date()  # ty: ignore[not-callable]
         try:
-            d = datetime(d.year(), d.month(), d.day(), tzinfo=utc_tz)  # ty: ignore[call-non-callable]
+            d = datetime(d.year(), d.month(), d.day(), tzinfo=utc_tz)  # ty: ignore[not-callable]
         except ValueError:
             return True  # Undefined QDate
     return d.year < UNDEFINED_DATE.year or (d.year == UNDEFINED_DATE.year and d.month == UNDEFINED_DATE.month and d.day == UNDEFINED_DATE.day)
@@ -286,7 +286,7 @@ def fd_format_hour(dt: datetime, ampm: bool, hr: str) -> str:
     except Exception:
         h = dt.hour
         if ampm:
-            h %= 12
+            h = (h % 12) or 12
     if len(hr) == 1:
         return f'{h}'
     return f'{h:02}'
@@ -463,48 +463,3 @@ def clean_date_for_sort(dt: date, fmt: str | None = None) -> datetime:
 
 
 # }}}
-
-
-def replace_months(datestr: str, clang: str) -> str:
-    # Replace months by english equivalent for parse_date
-    frtoen = {
-        '[jJ]anvier': 'jan',
-        '[fF].vrier': 'feb',
-        '[mM]ars': 'mar',
-        '[aA]vril': 'apr',
-        '[mM]ai': 'may',
-        '[jJ]uin': 'jun',
-        '[jJ]uillet': 'jul',
-        '[aA]o.t': 'aug',
-        '[sS]eptembre': 'sep',
-        '[Oo]ctobre': 'oct',
-        '[nN]ovembre': 'nov',
-        '[dD].cembre': 'dec',
-    }
-    detoen = {
-        '[jJ]anuar': 'jan',
-        '[fF]ebruar': 'feb',
-        '[mM].rz': 'mar',
-        '[aA]pril': 'apr',
-        '[mM]ai': 'may',
-        '[jJ]uni': 'jun',
-        '[jJ]uli': 'jul',
-        '[aA]ugust': 'aug',
-        '[sS]eptember': 'sep',
-        '[Oo]ktober': 'oct',
-        '[nN]ovember': 'nov',
-        '[dD]ezember': 'dec',
-    }
-
-    if clang == 'fr':
-        dictoen = frtoen
-    elif clang == 'de':
-        dictoen = detoen
-    else:
-        return datestr
-
-    for k in dictoen:
-        tmp = re.sub(k, dictoen[k], datestr)
-        if tmp != datestr:
-            break
-    return tmp

@@ -13,7 +13,7 @@ import string
 import sys
 import traceback
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import lru_cache, partial
 from math import modf
 from typing import TYPE_CHECKING, NoReturn, cast
@@ -696,7 +696,7 @@ class _Parser:
         self.consume()
         block = self.expression_list()
         if not self.token_is('htiw'):
-            self.error(_("'{0}' statement: missing the closing '{1}'").format('def', 'fed'))
+            self.error(_("'{0}' statement: missing the closing '{1}'").format('with', 'htiw'))
         self.consume()
         return WithNode(line_number, book_id, block)
 
@@ -985,7 +985,7 @@ class FormatterFuncsCaller:
     TemplateFormatter. The functions are called using their name as an attribute
     of this class, with an underscore at the end if the name conflicts with a
     Python keyword. If the name contain a illegal character for a attribute
-    (like .:-), use getattr(). Example: context.funcs.list_re_group()
+    (like .:-), use getattr(). Example: context.funcs.and_('x', 'y')
     """
 
     def __init__(self, formatter: TemplateFormatter) -> None:
@@ -1127,7 +1127,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter("'with': block value", v, line_number)
             return v
-        except StopException, ValueError, ReturnExecuted:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception as e:
             self.error(_("Unhandled exception '{0}'").format(e), line_number)
@@ -1158,10 +1158,18 @@ class _Interpreter:
             v = prog.variable
             f = self.expr(prog.list_field_expr)
             res = getattr(self.parent_book, f, f)
+            if callable(res):
+                # f is the name of a method of the book, not a field, so use it
+                # as a literal list
+                res = f
+            ret = ''
             if res is not None:
                 if isinstance(res, str):
                     res = [r.strip() for r in res.split(separator) if r.strip()]
-                ret = ''
+                elif not isinstance(res, Iterable):
+                    # Fields such as rating or a date are a single item. Convert
+                    # it to a string in the same way as $$field does
+                    res = [str(res)]
                 if self.break_reporter:
                     self.break_reporter("'for' list value", separator.join(res), line_number)
                 try:
@@ -1176,11 +1184,10 @@ class _Interpreter:
                 if self.break_reporter:
                     self.break_reporter("'for' block value", ret, line_number)
             elif self.break_reporter:
-                # Shouldn't get here
+                # The field has no value, for example a book without a series
                 self.break_reporter("'for' list value", '', line_number)
-                ret = ''
             return ret
-        except StopException, ValueError, ReturnExecuted:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception as e:
             self.error(_("Unhandled exception '{0}'").format(e), line_number)
@@ -1231,7 +1238,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter("'for' block value", ret, line_number)
             return ret
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception as e:
             self.error(_("Unhandled exception '{0}'").format(e), line_number)
@@ -1255,7 +1262,7 @@ class _Interpreter:
         res = cls.eval_(self.parent, self.parent_kwargs, self.parent_book, self.locals, *args)
         if self.break_reporter:
             self.break_reporter(prog.node_name, res, prog.line_number)  # ty: ignore[invalid-argument-type]
-        return res  # ty: ignore[invalid-return-type]
+        return res  # ty: ignore[invalid-explicit-return]
 
     def do_node_stored_template_call(self, prog: StoredTemplateCallNode, args: Sequence[str] | None = None) -> str:
         if self.break_reporter:
@@ -1333,7 +1340,9 @@ class _Interpreter:
 
     def do_node_arguments(self, prog: ArgumentsNode) -> str:
         for dex, arg in enumerate(prog.expression_list):
-            self.locals[arg.left] = self.locals.get('*arg_' + str(dex), self.expr(arg.right))
+            # Only evaluate the default expression if the argument was not passed in
+            key = '*arg_' + str(dex)
+            self.locals[arg.left] = self.locals[key] if key in self.locals else self.expr(arg.right)
         if self.break_reporter:
             self.break_reporter(prog.node_name, '', prog.line_number)
         return ''
@@ -1341,7 +1350,8 @@ class _Interpreter:
     def do_node_globals(self, prog: GlobalsNode) -> str:
         res = ''
         for arg in prog.expression_list:
-            res = self.locals[arg.left] = self.global_vars.get(arg.left, self.expr(arg.right))
+            # Only evaluate the default expression if the global does not exist
+            res = self.locals[arg.left] = self.global_vars[arg.left] if arg.left in self.global_vars else self.expr(arg.right)
         if self.break_reporter:
             self.break_reporter(prog.node_name, res, prog.line_number)
         return res
@@ -1349,7 +1359,8 @@ class _Interpreter:
     def do_node_set_globals(self, prog: SetGlobalsNode) -> str:
         res = ''
         for arg in prog.expression_list:
-            res = self.global_vars[arg.left] = self.locals.get(arg.left, self.expr(arg.right))
+            # Only evaluate the default expression if the local variable does not exist
+            res = self.global_vars[arg.left] = self.locals[arg.left] if arg.left in self.locals else self.expr(arg.right)
         if self.break_reporter:
             self.break_reporter(prog.node_name, res, prog.line_number)
         return res
@@ -1371,7 +1382,7 @@ class _Interpreter:
                 raise
             except Exception:
                 self.error(_("Unknown field '{0}'").format(name), prog.line_number)
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Unknown field '{0}'").format('internal parse error'), prog.line_number)
@@ -1389,7 +1400,7 @@ class _Interpreter:
                 return res
             if res is not None:
                 if isinstance(res, list):
-                    fm = self.parent_book.metadata_for_field(name)  # ty: ignore[unresolved-attribute]
+                    fm = self.parent_book.metadata_for_field(name)  # ty: ignore[missing-union-attribute]
                     if fm is None:
                         res = ', '.join(res)
                     else:
@@ -1401,7 +1412,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Unknown field '{0}'").format('internal parse error'), prog.line_number)
@@ -1428,7 +1439,7 @@ class _Interpreter:
         val = self.expr(prog.expression_list[0])
         for i in range(1, len(prog.expression_list) - 1, 2):
             v = self.expr(prog.expression_list[i])
-            if re.search(v, val, flags=re.I):
+            if re.search(v, val, flags=re.IGNORECASE):
                 res = self.expr(prog.expression_list[i + 1])
                 if self.break_reporter:
                     self.break_reporter(prog.node_name, res, prog.line_number)
@@ -1471,10 +1482,17 @@ class _Interpreter:
 
         return str(re.sub(r'\{.*?\}', repl, self.expr(prog.string)))
 
+    def list_field_value(self, name: str) -> object:
+        res = getattr(self.parent_book, name, None)
+        if res is None and name in field_metadata and field_metadata[name]['is_multiple']:
+            # Some multi-valued fields such as formats are None when empty
+            return ()
+        return res
+
     def do_node_list_count_field(self, prog: ListCountFieldNode) -> str:
         # grouped search terms (which map to lists) are not valid here
         name = cast('str', field_metadata.search_term_to_field_key(self.expr(prog.expression)))
-        res = getattr(self.parent_book, name, None)
+        res = self.list_field_value(name)
         if res is None or not isinstance(res, (list, tuple, set, dict)):
             self.error(_("Field '{0}' is either not a field or not a list").format(name), prog.line_number)
         ans = str(len(res))
@@ -1503,7 +1521,7 @@ class _Interpreter:
     def do_node_contains(self, prog: ContainsNode) -> str:
         v = self.expr(prog.value_expression)
         t = self.expr(prog.test_expression)
-        if re.search(t, v, flags=re.I):
+        if re.search(t, v, flags=re.IGNORECASE):
             res = self.expr(prog.match_expression)
         else:
             res = self.expr(prog.not_match_expression)
@@ -1518,15 +1536,15 @@ class _Interpreter:
         '<=': lambda x, y: strcmp(x, y) <= 0,
         '>': lambda x, y: strcmp(x, y) > 0,
         '>=': lambda x, y: strcmp(x, y) >= 0,
-        'in': lambda x, y: re.search(x, y, flags=re.I),
-        'inlist': lambda x, y: list(filter(partial(re.search, x, flags=re.I), [v.strip() for v in y.split(',') if v.strip()])),
+        'in': lambda x, y: re.search(x, y, flags=re.IGNORECASE),
+        'inlist': lambda x, y: list(filter(partial(re.search, x, flags=re.IGNORECASE), [v.strip() for v in y.split(',') if v.strip()])),
     }
 
     def do_inlist_field(self, left: str, right: str, prog: StringCompareNode) -> str:
-        res = getattr(self.parent_book, right, None)
+        res = self.list_field_value(right)
         if res is None or not isinstance(res, (list, tuple, set, dict)):
             self.error(_("Field '{0}' is either not a field or not a list").format(right), prog.line_number)
-        pat = re.compile(left, flags=re.I)
+        pat = re.compile(left, flags=re.IGNORECASE)
         if isinstance(res, dict):  # identifiers
             for k, v in res.items():
                 if re.search(pat, f'{k}:{v}'):
@@ -1551,7 +1569,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Error during string comparison: operator '{0}'").format(prog.operator), prog.line_number)
@@ -1578,7 +1596,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Value used in comparison is not a number: operator '{0}'").format(prog.operator), prog.line_number)
@@ -1594,7 +1612,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Error during operator evaluation: operator '{0}'").format(prog.operator), prog.line_number)
@@ -1610,7 +1628,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Error during operator evaluation: operator '{0}'").format(prog.operator), prog.line_number)
@@ -1631,7 +1649,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Error during operator evaluation: operator '{0}'").format(prog.operator), prog.line_number)
@@ -1648,7 +1666,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Error during operator evaluation: operator '{0}'").format(prog.operator), prog.line_number)
@@ -1659,7 +1677,7 @@ class _Interpreter:
             if self.break_reporter:
                 self.break_reporter(prog.node_name, res, prog.line_number)
             return res
-        except StopException, ValueError:
+        except StopException, ValueError, ExecutionBase:
             raise
         except Exception:
             self.error(_("Error during operator evaluation: operator '{0}'").format(prog.operator), prog.line_number)
@@ -2199,8 +2217,11 @@ class EvalFormatter(TemplateFormatter):
     def get_value(self, key: int | str, args: Sequence[object], kwargs: Kwargs) -> str:
         if key == '':
             return ''
-        key = str(key).lower()
-        return kwargs.get(key, _('No such variable {0}').format(key))  # ty: ignore[invalid-return-type]
+        name = str(key)
+        # Use the exact name if present, falling back to a case insensitive
+        # lookup for compatibility
+        key = name if name in kwargs else name.lower()
+        return kwargs.get(key, _('No such variable {0}').format(name))  # ty: ignore[invalid-explicit-return]
 
 
 # DEPRECATED. This is not thread safe. Do not use.
