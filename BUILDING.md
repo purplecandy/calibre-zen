@@ -270,6 +270,49 @@ untouched). To sideload the `.msix` for testing, sign it with a self-signed
 certificate whose subject equals the manifest's `Publisher` and trust that
 certificate on the test machine; the Store handles signing for everyone else.
 
+### Sending a release to the Microsoft Store
+
+`.github/workflows/zen-store.yml` runs when a drafted release is
+**published**. It takes the `.msix` attached to that release, checks it with
+`packaging/windows/store.py`, and submits it with Microsoft's `msstore` tool.
+The listing, screenshots, price and age rating carry over from the last
+published submission; only the package changes. The Store then certifies it,
+and it goes live as the last submission's publishing option says.
+
+It stops, and changes nothing, when:
+
+- the sign-in below is not set up (a notice, not a failure);
+- the package's name, publisher or version is not what `msix.json` and the
+  tag say, which the Store would reject after the upload;
+- a submission is already open. `msstore publish` deletes an open draft
+  without asking, so finish or delete it in Partner Center first.
+
+Run it by hand from the Actions page with a tag. `check` signs in and looks,
+`draft` uploads and leaves a draft, `submit` does what a release does. A draft
+made this way can be submitted from Partner Center.
+
+Setting it up, once:
+
+1. The first submission is made by hand in Partner Center and has to be live.
+   The Store's API cannot make it.
+2. In Partner Center's account settings, link a Microsoft Entra tenant, then
+   add an Entra application under user management with the **Manager** role.
+3. On that application in the Entra admin center, add a federated credential:
+   issuer `https://token.actions.githubusercontent.com`, audience
+   `api://AzureADTokenExchange`, and this subject. The numbers are GitHub's
+   ids for the owner and the repository, so a renamed or re-created one does
+   not match:
+
+   ```
+   repo:purplecandy@17525936/calibre-zen@1370548417:environment:microsoft-store
+   ```
+
+4. In the repository settings, make an environment named `microsoft-store`,
+   limited to the `zen` branch and `v*` tags. Give it the secrets
+   `STORE_TENANT_ID`, `STORE_CLIENT_ID` and `STORE_SELLER_ID`. There is no
+   password to store or renew: GitHub vouches for each run.
+5. Run the workflow with `check`.
+
 ### Signing
 
 **macOS** is signed and notarized when the credentials are present, and

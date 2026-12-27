@@ -448,7 +448,7 @@ $WixDir = Join-Path $Build 'wix'
 New-Item -ItemType Directory -Force -Path $WixDir | Out-Null
 Native $Debug @('-e', (Join-Path $PSScriptRoot 'wix.py'), '--', $Stage, $WixDir,
     "APP=$AppName", "DISPLAY_NAME=$DisplayName", "VERSION=$ZenVersion", "CALIBRE_VERSION=$Version",
-    "MANUFACTURER=$($Msix.publisher_display_name)", 'UPGRADE_CODE=23281CC8-300B-4CBA-9483-AD2EE9DAE364',
+    "MANUFACTURER=$($Msix.msi_manufacturer)", 'UPGRADE_CODE=23281CC8-300B-4CBA-9483-AD2EE9DAE364',
     "URL=https://github.com/$($Pin.mirror)",
     "MAIN_APP_UID=$(Read-Constant 'MAIN_APP_UID')", "VIEWER_APP_UID=$(Read-Constant 'VIEWER_APP_UID')", "EDITOR_APP_UID=$(Read-Constant 'EDITOR_APP_UID')",
     "MAIN_ICON=$(Join-Path $Assets 'calibre-zen.ico')", "LICENSE=$(Join-Path $Repo 'LICENSE.rtf')",
