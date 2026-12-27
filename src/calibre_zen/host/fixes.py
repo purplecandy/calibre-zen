@@ -66,7 +66,7 @@ ENV = 'CALIBRE_ZEN_SRVFIX'
 OFF_VALUES = frozenset({'0', 'false', 'no', 'off'})
 
 # Cache's @read_api methods whose body runs SQL on the backend's connection.
-# Audited against calibre 9.18's db/cache.py: every @read_api method that
+# Audited against calibre 9.21's db/cache.py: every @read_api method that
 # touches self.backend, less those that only read an attribute, the file
 # system or the in-memory prefs.
 SQL_READ_API = (
@@ -117,6 +117,7 @@ NOT_SQL_READ_API = (
     'is_fts_enabled',  # an attribute
     'field_supports_notes',  # an attribute
     'pref',  # the prefs dict, loaded at open
+    'hierarchy_separators',  # the prefs dict
     'size_stats',  # os.path.getsize
     'format_hash',
     'cover_or_cache',

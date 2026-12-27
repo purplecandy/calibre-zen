@@ -102,6 +102,8 @@ MAP = {
     'justify-right': 'align-right',
     'library': 'books',
     'link': 'link',
+    # Read aloud's sleep timer.
+    'moon': 'moon',
     'off': 'power',
     'ol': 'list-numbers',
     'outdent': 'indent-decrease',
@@ -128,6 +130,7 @@ MAP = {
     'strikethrough': 'strikethrough',
     'subscript': 'subscript',
     'superscript': 'superscript',
+    'table': 'table',
     'tags': 'tags',
     'toc': 'list-tree',
     'trash': 'trash',
