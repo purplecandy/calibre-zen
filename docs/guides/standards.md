@@ -14,6 +14,27 @@ level and the paths it covers.
 - **Checked by**: a test or lint already enforces it. A reviewer only points
   at the failing check.
 
+### Reviewing a change
+
+The person who merges reads code well but doesn't write Python every day.
+Review for them: judge the approach, the scope and the complexity, then the
+rules. One clear comment beats five small ones.
+
+Two facts to get right before reporting anything:
+
+- **Python 3.14.** The tree and the shipped interpreter are 3.14, so
+  `except A, B:` without brackets is valid (PEP 758). The formatter writes
+  it.
+- **Lint and formatting are CI's job.** `ruff check`, `ruff format` and
+  shellcheck run on every pull request.
+
+These aren't findings:
+
+- Formatting, naming taste, docstring wording or import order.
+- Concerns that only apply to Python 3.13 or older.
+- Adding type hints, logging or docstrings for their own sake.
+- "Consider adding a test" without saying what the test would check.
+
 ## Upstream footprint
 
 Paths: `src/calibre/**`, `setup/**`, `bypy/**`
@@ -78,7 +99,8 @@ why in the commit.
 ### T2 · Templates name tokens, not values · should
 
 A `.qss` template only names semantic or component tokens. A value in
-neither belongs in one of them. A one-off nudge, like a 6px offset on one
+neither belongs in one of them. The same goes for a radius or spacing
+literal in a Python widget. A one-off nudge, like a 6px offset on one
 indicator, may stay a literal beside its rule.
 
 - Why: a scheme switch or a custom palette must reach every colour and size.
@@ -159,6 +181,15 @@ happen in `install()`.
 - Why: a renamed calibre method should switch one part off, not stop the
   app from starting.
 
+### W7 · Lean on what calibre keeps stable · should
+
+Prefer calibre's public methods, signals and models to a private attribute
+or the inside of one widget. When a wrap has to reach a private detail, a
+comment says what it depends on.
+
+- Why: a private detail is what upstream moves without warning, and the
+  merge after that breaks quietly.
+
 ## The content server
 
 Paths: `src/calibre_zen/web/**`, `src/calibre_zen/host/**`, `src/calibre/srv/**`
@@ -212,6 +243,22 @@ Search for an existing helper before writing one: `features`, `guard`,
 The bundle has no pip. Use calibre's own modules and the standard library.
 Don't vendor an SDK for a protocol a few lines can speak.
 
+### C6 · Failures leave a trace · should
+
+An `except` that drops an error says why losing it is fine, in a comment.
+A part that can't do its job falls back to calibre's behaviour and prints
+why.
+
+- Why: a failure nobody sees is a bug report nobody can file.
+
+### C7 · The smallest change that does the job · should
+
+No class, layer, env var or setting that the stated goal doesn't need. When
+a smaller version would do, a reviewer says what it is.
+
+- Why: every knob is one more thing to test and keep working through
+  upstream merges.
+
 ## Privacy
 
 Paths: `src/calibre_zen/report/**`, `src/calibre_zen/**/update*.py`, `web/src/**`
@@ -225,6 +272,11 @@ chooses Send. No heartbeat, no usage ping.
 
 No local variables, user names, library paths, book titles or plugin
 names. Paths under home become `~`.
+
+### P3 · A person can undo it · must
+
+A change that writes to the user's library or settings in a new way can be
+undone from the app: a setting, a menu or the part's off switch.
 
 ## Tests
 
@@ -296,6 +348,30 @@ edit them by hand.
 ### B9 · calibre's reader database is calibre's · must
 
 Read and remove from the `calibre` IndexedDB database. Never create it.
+
+## Words a person reads
+
+Paths: `src/calibre_zen/**/*.py`, `src/calibre_zen/onboarding/**`, `web/src/**`
+
+### L1 · Plain words · should
+
+Text a person sees in the app, the reader or the web app is plain: short
+sentences, no long punctuation, never bossy. Code comments are exempt.
+
+## The pull request
+
+Paths: any
+
+### R1 · A visible change shows screenshots · should
+
+A pull request that changes anything a person sees has before and after
+screenshots of each screen it touches. A refactor shows the main screens
+unchanged.
+
+### R2 · The description covers the change · should
+
+Every file or behaviour the diff changes is explained by the description.
+Anything else is a separate pull request.
 
 ## Docs
 
