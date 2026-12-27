@@ -28,6 +28,7 @@ Off with CALIBRE_ZEN_TABLES=0.
 import os
 
 _installed = False
+_orig_data_changed = None
 
 
 def enabled() -> bool:
@@ -36,21 +37,21 @@ def enabled() -> bool:
 
 def install() -> bool:
     "Give the table class its slot, before there is a table. Safe to call twice."
-    global _installed
+    global _installed, _orig_data_changed
     if _installed or not enabled():
         return _installed
     from calibre.gui2.dialogs.tag_list_editor_table_widget import TleTableWidget
 
+    # Qt's, until a calibre release gives the class one of its own.
+    _orig_data_changed = TleTableWidget.dataChanged
     TleTableWidget.dataChanged = data_changed
     _installed = True
     return True
 
 
 def tell_qt(table, top_left, bottom_right, roles) -> None:
-    "Qt's own handling: repaint, refresh an open editor, tell accessibility."
-    from qt.core import QTableWidget
-
-    QTableWidget.dataChanged(table, top_left, bottom_right, roles)
+    "The handler we wrapped: repaint, refresh an open editor, tell accessibility."
+    _orig_data_changed(table, top_left, bottom_right, roles)
 
 
 def data_changed(self, top_left, bottom_right, roles=()) -> None:

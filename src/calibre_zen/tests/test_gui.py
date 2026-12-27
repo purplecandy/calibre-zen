@@ -797,6 +797,30 @@ class TestManyTags(ZenTestCase):
         process_events(50)
         self.assertEqual(self.told, [])
 
+    def test_a_handler_calibre_adds_later_is_still_called(self):
+        from unittest import mock
+
+        from qt.core import QTableWidget
+
+        from calibre.gui2.dialogs.tag_list_editor_table_widget import TleTableWidget
+        from calibre_zen import tables
+
+        seen = []
+
+        def calibres_own(table, top_left, bottom_right, roles=()):
+            seen.append((top_left.row(), bottom_right.row()))
+            QTableWidget.dataChanged(table, top_left, bottom_right, roles)
+
+        with (
+            mock.patch.object(TleTableWidget, 'dataChanged', calibres_own),
+            mock.patch.object(tables, '_installed', False),
+            mock.patch.object(tables, '_orig_data_changed', None),
+        ):
+            self.assertTrue(tables.install())
+            self.table(20)
+            process_events(50)
+        self.assertEqual(seen, [(0, 0), (0, 19)])
+
 
 class TestPlaceholder(ZenTestCase):
     "The stand-in cover's text, without a window."
