@@ -6,7 +6,7 @@ import { IconPlus } from '@tabler/icons-react'
 import { addBook } from '@/lib/edit'
 import { describeError } from '@/lib/errors'
 import { useEventListener } from '@/lib/hooks'
-import { isBook, type Upload } from '@/lib/model/files'
+import { isBook, isExpiredAcsm, type Upload } from '@/lib/model/files'
 import { booksChanged, useCanEdit } from '@/lib/queries'
 import { setView } from '@/lib/state'
 import { useLibraryContext } from '@/components/app/LibraryContext'
@@ -127,10 +127,22 @@ function useUploads(library: string) {
     if (!next) return
     running.current = true
     patch(next.key, { state: 'sending' })
-    addBook(library, next.file, next.key, next.duplicates, (progress) =>
-      patch(next.key, { progress }),
-    )
-      .promise.then((result) => {
+    isExpiredAcsm(next.file)
+      .then((expired) => {
+        if (expired) {
+          throw new Error(
+            'This ACSM file has expired. Download a new one from your library or bookseller.',
+          )
+        }
+        return addBook(
+          library,
+          next.file,
+          next.key,
+          next.duplicates,
+          (progress) => patch(next.key, { progress }),
+        ).promise
+      })
+      .then((result) => {
         patch(next.key, {
           result,
           progress: 1,

@@ -20,9 +20,43 @@ export function extension(f: File): string {
   return f.name.includes('.') ? f.name.split('.').pop()!.toUpperCase() : ''
 }
 
-/** Whether calibre would take this file as a book. */
+/** Whether this is an ACSM: a ticket from a shop or library for a book. */
+function isAcsm(f: File): boolean {
+  return extension(f) === 'ACSM'
+}
+
+/**
+ * Whether to take this file as a book: one calibre reads, or an ACSM, which
+ * a calibre plugin turns into its book.
+ */
 export function isBook(f: File): boolean {
-  return BOOK_EXTENSIONS.has(extension(f).toLowerCase())
+  return BOOK_EXTENSIONS.has(extension(f).toLowerCase()) || isAcsm(f)
+}
+
+const ADEPT = 'http://ns.adobe.com/adept'
+/** An ACSM is a few KB. Anything much larger is not read to find out. */
+const ACSM_MAX_SIZE = 64 * 1024
+
+/**
+ * Whether this is an ACSM that is too old to be exchanged for its book. That
+ * is the ticket's own expiry, not the date a loan ends, which is further
+ * inside. False when the file does not clearly say.
+ */
+export async function isExpiredAcsm(f: File): Promise<boolean> {
+  if (!isAcsm(f) || f.size > ACSM_MAX_SIZE) return false
+  const token = new DOMParser().parseFromString(
+    await f.text(),
+    'application/xml',
+  ).documentElement
+  if (token.namespaceURI !== ADEPT || token.localName !== 'fulfillmentToken')
+    return false
+
+  const expires = Array.from(token.children)
+    .find((el) => el.namespaceURI === ADEPT && el.localName === 'expiration')
+    ?.textContent?.trim()
+  // An explicit offset keeps the check independent of the browser's time zone.
+  if (!expires || !/(?:Z|[+-]\d{2}:\d{2})$/.test(expires)) return false
+  return Date.parse(expires) <= Date.now()
 }
 
 /** Where calibre keeps a book's data files, beside its books. */

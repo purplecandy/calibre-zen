@@ -3,7 +3,7 @@
 // Gamma) and Shelf (Delta); the tests run in order and build on each other.
 // Alpha is only ever read: e2e/read.spec.ts opens its EPUB.
 // The plain server has no login and no local writes, so it is read-only.
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SERVERS } from '../playwright.config'
 
 const url = (name: keyof typeof SERVERS, path = '') =>
@@ -36,6 +36,42 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAABQAAAAeCAIAAACjcKk8AAAAHklEQVR4nGM4oaFBNmIY1TyqeVTzqOZRzaOah7NmAJxrkF8mRca4AAAAAElFTkSuQmCC',
   'base64',
 )
+
+interface TestFile {
+  name: string
+  mimeType: string
+  buffer: Buffer
+}
+
+/** Drop a file on `target`, as from the computer's file manager. */
+async function drop(target: Locator, file: TestFile) {
+  const data = await target.page().evaluateHandle(
+    ([name, type, bytes]) => {
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array(bytes)], name, { type }))
+      return dt
+    },
+    [file.name, file.mimeType, [...file.buffer]] as const,
+  )
+  await target.dispatchEvent('dragover', { dataTransfer: data })
+  await target.dispatchEvent('drop', { dataTransfer: data })
+}
+
+/** An ACSM whose ticket runs out at `expires`, for a loan long over. */
+const acsm = (name: string, expires: string): TestFile => ({
+  name,
+  mimeType: 'application/vnd.adobe.adept+xml',
+  buffer: Buffer.from(
+    '<fulfillmentToken xmlns="http://ns.adobe.com/adept">' +
+      `<expiration>${expires}</expiration>` +
+      '<resourceItemInfo><licenseToken><permissions><display>' +
+      '<until>2001-01-01T00:00:00+00:00</until>' +
+      '</display></permissions></licenseToken></resourceItemInfo>' +
+      '</fulfillmentToken>',
+  ),
+})
+const EXPIRED = acsm('Expired.acsm', '2013-01-01T00:00:00+00:00')
+const CURRENT = acsm('Current.acsm', '2099-01-01T00:00:00+00:00')
 
 test.describe('read-only', () => {
   test('a server with no login says why, and shows no editing', async ({
@@ -197,21 +233,8 @@ test.describe('editing', () => {
     page,
   }) => {
     await edit(page, 'Beta')
-    const drop = async (target: ReturnType<Page['locator']>, name: string) => {
-      const data = await page.evaluateHandle(
-        ([name, bytes]) => {
-          const dt = new DataTransfer()
-          dt.items.add(
-            new File([new Uint8Array(bytes)], name, { type: 'image/png' }),
-          )
-          return dt
-        },
-        [name, [...PNG]] as const,
-      )
-      await target.dispatchEvent('dragover', { dataTransfer: data })
-      await target.dispatchEvent('drop', { dataTransfer: data })
-    }
-    await drop(editor(page).getByLabel('Title'), 'cover.png')
+    const cover = { name: 'cover.png', mimeType: 'image/png', buffer: PNG }
+    await drop(editor(page).getByLabel('Title'), cover)
     await expect(page.getByRole('dialog', { name: 'Add books' })).toHaveCount(0)
     await expect(editor(page).getByLabel('Title')).toHaveValue('Beta')
 
@@ -220,7 +243,7 @@ test.describe('editing', () => {
     await expect(editor(page)).toBeHidden()
     await page.keyboard.press('Escape')
     await expect(details(page)).toBeHidden()
-    await drop(page.getByRole('main'), 'cover.png')
+    await drop(page.getByRole('main'), cover)
     await expect(page.getByRole('dialog', { name: 'Add books' })).toHaveCount(0)
     await expect(count(page)).toHaveText('3 books')
   })
@@ -246,6 +269,45 @@ test.describe('editing', () => {
     await uploads.getByRole('button', { name: 'Add anyway' }).click()
     await expect(uploads.getByRole('button', { name: 'Open' })).toHaveCount(2)
     await expect(count(page)).toHaveText('5 books')
+  })
+
+  test('an expired ACSM says so, and the rest are still sent', async ({
+    page,
+  }) => {
+    // Answered here, so the library stays as the next tests expect it.
+    const sent: string[] = []
+    await page.route('**/cdb/add-book/**', async (route) => {
+      const name = decodeURIComponent(
+        new URL(route.request().url()).pathname.split('/').at(-2)!,
+      )
+      sent.push(name)
+      await route.fulfill({
+        json: { id: '1', filename: name, title: name, authors: [], book_id: 1 },
+      })
+    })
+    await page.goto(url('edit'))
+    await page.getByRole('button', { name: 'Add books' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add books' })
+    await dialog.getByLabel('Book files').setInputFiles([EXPIRED, CURRENT])
+    const uploads = dialog.getByRole('listitem')
+    await expect(uploads.filter({ hasText: EXPIRED.name })).toContainText(
+      'This ACSM file has expired',
+    )
+    await expect(
+      uploads
+        .filter({ hasText: CURRENT.name })
+        .getByRole('button', { name: 'Open' }),
+    ).toBeVisible()
+    expect(sent).toEqual([CURRENT.name])
+  })
+
+  test('an ACSM dropped on the library is taken', async ({ page }) => {
+    await page.goto(url('edit'))
+    await expect(count(page)).toHaveText('5 books')
+    await drop(page.getByRole('main'), EXPIRED)
+    await expect(
+      page.getByRole('dialog', { name: 'Add books' }).getByRole('listitem'),
+    ).toContainText('This ACSM file has expired')
   })
 
   test('delete a book', async ({ page }) => {
