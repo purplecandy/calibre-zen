@@ -791,6 +791,92 @@ class TestColumnsForm(ZenTestCase):
                 self.assertTrue(w.clear_button.isVisible(), f'{w.col_metadata["name"]} lost its clear button')
 
 
+class TestManyTags(ZenTestCase):
+    "Manage tags tells Qt about its cells together: see tables.py."
+
+    def setUp(self):
+        from calibre_zen import tables
+
+        self.told = []
+        orig = tables.tell_qt
+
+        def tell_qt(table, top_left, bottom_right, roles):
+            self.told.append((top_left.row(), bottom_right.row()))
+            orig(table, top_left, bottom_right, roles)
+
+        tables.tell_qt = tell_qt
+        self.addCleanup(setattr, tables, 'tell_qt', orig)
+
+    def table(self, rows):
+        from qt.core import QTableWidgetItem
+
+        from calibre.gui2.dialogs.tag_list_editor_table_widget import TleTableWidget
+
+        t = TleTableWidget()
+        self.addCleanup(t.deleteLater)
+        t.setColumnCount(5)
+        t.setRowCount(rows)
+        for r in range(rows):
+            for c in range(5):
+                t.setItem(r, c, QTableWidgetItem(f'{r} {c}'))
+        return t
+
+    def test_filling_is_one_change_not_one_per_cell(self):
+        t = self.table(300)
+        self.assertEqual(self.told, [(0, 0)])
+        process_events(50)
+        self.assertEqual(self.told, [(0, 0), (0, 299)])
+        self.assertEqual(t.item(299, 4).text(), '299 4')
+
+    def test_changing_many_is_one_change_and_changing_one_is_at_once(self):
+        t = self.table(300)
+        process_events(50)
+        self.told.clear()
+        t.item(7, 0).setText('one')
+        self.assertEqual(self.told, [(7, 7)])
+        process_events(50)
+        self.assertEqual(self.told, [(7, 7)], 'a lone change was told twice')
+        self.told.clear()
+        for r in range(300):
+            t.item(r, 0).setText('many')
+        process_events(50)
+        self.assertEqual(self.told, [(0, 0), (0, 299)])
+
+    def test_a_table_thrown_away_with_changes_held(self):
+        from qt.core import sip
+
+        t = self.table(20)
+        self.told.clear()
+        sip.delete(t)
+        self._cleanups.pop()
+        process_events(50)
+        self.assertEqual(self.told, [])
+
+    def test_a_handler_calibre_adds_later_is_still_called(self):
+        from unittest import mock
+
+        from qt.core import QTableWidget
+
+        from calibre.gui2.dialogs.tag_list_editor_table_widget import TleTableWidget
+        from calibre_zen import tables
+
+        seen = []
+
+        def calibres_own(table, top_left, bottom_right, roles=()):
+            seen.append((top_left.row(), bottom_right.row()))
+            QTableWidget.dataChanged(table, top_left, bottom_right, roles)
+
+        with (
+            mock.patch.object(TleTableWidget, 'dataChanged', calibres_own),
+            mock.patch.object(tables, '_installed', False),
+            mock.patch.object(tables, '_orig_data_changed', None),
+        ):
+            self.assertTrue(tables.install())
+            self.table(20)
+            process_events(50)
+        self.assertEqual(seen, [(0, 0), (0, 19)])
+
+
 class TestPlaceholder(ZenTestCase):
     "The stand-in cover's text, without a window."
 

@@ -148,6 +148,11 @@ What is patched, and why it is patched rather than edited:
         that these settings pull against this app's look, with a button that
         resets them to its defaults. CALIBRE_ZEN_LOOKFEEL=0.
 
+    TleTableWidget.dataChanged
+        Added -- see tables.py. The Manage tags table tells Qt about its cells
+        together instead of one at a time, which on a Mac with accessibility in
+        use took gigabytes. CALIBRE_ZEN_TABLES=0.
+
     CheckForUpdates.run / Main.update_found / update.get_download_url
         Wrapped -- see update.py. The daily check reads this fork's release
         feed instead of calibre's server, and the status-bar notice and the
@@ -194,7 +199,7 @@ Off with CALIBRE_ZEN_STYLE=0, which is what makes before/after comparable.
 
 import os
 
-from calibre_zen import centre, dates, devtools, download, editor, filters, lookfeel, onboarding, rating, reader, report, status, update
+from calibre_zen import centre, dates, devtools, download, editor, filters, lookfeel, onboarding, rating, reader, report, status, tables, update
 from calibre_zen.icons import registry as icon_registry
 from calibre_zen.reader import look as reader_look
 from calibre_zen.report import guard
@@ -523,6 +528,7 @@ def _patch_palette_manager(pm) -> None:
         guard.run_install('reader-look', reader_look.install)
         guard.run_install('onboarding', onboarding.install)
         guard.run_install('lookfeel', lookfeel.install)
+        guard.run_install('tables', tables.install)
         guard.run_install('keep-sharing', handoff.install)
         guard.run_install('web-home', web_sharing.install)
         if not self.using_calibre_style:

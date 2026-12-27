@@ -157,6 +157,7 @@ forms/                a grouped form, laid out by the FORM_* tokens -- see "Form
 download/             the Download metadata dialog: match cards, a preview panel, cover tiles -- see "Download metadata"
 rating.py             calibre's rating widget and rating cells as clickable stars
 dates.py              the calendar a date field opens, in the theme
+tables.py             Manage tags on a Mac, without the memory running away
 reader/               a reader started ahead of time -- see "A reader already running"
   __init__.py         install(): the two wraps
   spare.py            the main window's side: when to start one, when it is
@@ -1024,6 +1025,19 @@ not its layout, so `sizeHint` adds the footer, or the popup would squeeze the
 last weeks out. The same sheet gives every date field -- calibre's or not --
 the combo box's chevron in place of Fusion's bevelled strip.
 `CALIBRE_ZEN_DATES=0` gives Qt's calendar back.
+
+### Manage tags on a Mac
+
+`TagListEditor` fills its table a cell at a time. On macOS, once anything has
+asked the app for its accessibility tree, Qt rebuilds that tree for the whole
+table on every changed cell and frees the old ones only when the event loop
+turns, so opening the dialog costs the square of the number of tags: 1.6 GB
+for 2,000, 4.8 GB for 4,000. Stock calibre does the same. `tables.py` gives
+`TleTableWidget` a `dataChanged` that passes the first change on and holds the
+rest until the event loop turns, then sends one that covers the table. Bulk
+edits in the dialog go through the same slot. Measuring it needs a real cocoa
+window and something reading the accessibility tree: offscreen has neither, so
+the tests count what reaches Qt instead. `CALIBRE_ZEN_TABLES=0`.
 
 ### Dropdown lists
 
