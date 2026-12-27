@@ -213,6 +213,11 @@ rm -rf "$ICONSET"
 
 say "rewriting Info.plist"
 PL="$C/Info.plist"
+# The release feed tells the updater which macOS this needs, and reads it from
+# calibre's source (packaging/release-feed.py). Make sure the app agrees.
+MIN_MACOS=$(plutil -extract LSMinimumSystemVersion raw "$PL")
+grep -qxF "MINIMUM_SYSTEM_VERSION = '$MIN_MACOS'" "$REPO/bypy/macos/__main__.py" ||
+    die "calibre's app needs macOS $MIN_MACOS, but bypy/macos/__main__.py says otherwise"
 plutil -replace CFBundleName        -string "$DISPLAY_NAME" "$PL"
 plutil -replace CFBundleDisplayName -string "$DISPLAY_NAME" "$PL"
 plutil -replace CFBundleExecutable  -string "$APPNAME" "$PL"

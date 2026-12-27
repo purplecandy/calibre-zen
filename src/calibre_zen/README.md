@@ -1556,7 +1556,9 @@ rides along -- as calibre's:
 
 The feed is `latest.json`, written by the release workflow beside the
 packages: `zen_version`, `calibre_version`, the release page `url`, and every
-file with its sha256 and size. GitHub serves the newest *published* release's
+file with its sha256 and size. The macOS files are in a `macos` part of their
+own with the `minimum` macOS they open on, out of the sight of 0.5.0, whose
+updater would install them on a Mac too old to run them. GitHub serves the newest *published* release's
 copy at a fixed address, so a draft announces nothing and the
 `upstream-<version>` mirror pre-releases are never mistaken for one. The
 fetch is one verified HTTPS GET over the crash reporter's connection, with
@@ -1593,6 +1595,9 @@ The package is chosen by how this copy was installed:
 | Windows `.msi` | `-windows-x64.msi` | `msiexec /passive`, which upgrades in place, then the launcher again |
 | Calibre Zen Portable | `-portable-installer-<v>.exe` | the installer given this folder, which upgrades it without asking |
 | Homebrew, Flatpak, Store, source, `.txz` | none | calibre's Get update, and a line saying where it updates |
+
+On a Mac older than the feed's `minimum` the dialog says which macOS the
+release needs and downloads nothing.
 
 The quit is calibre's own. `Main.quit(restart=True)` closes the library, stops
 the workers and leaves the event loop, and `calibre.gui2.main.main()` then

@@ -23,6 +23,10 @@ small helper that outlives it puts the new version in place and opens it:
               which upgrades it without asking and keeps its library and
               settings, then reopen.
 
+A release may need a newer macOS than this Mac has. The feed says which, and
+the dialog then says so and downloads nothing: the app that would be swapped
+in could not open.
+
 Whatever installed this copy and keeps it updated -- Homebrew, Flatpak, the
 Microsoft Store -- stays in charge. The dialog says how to update there and
 downloads nothing. So does a copy run from source, and the Linux .txz.
@@ -128,10 +132,31 @@ def asset_for(feed: dict, ch: Channel) -> tuple[str, str, dict] | None:
     "The (name, url, info) of the release file for this channel, or None."
     if not ch.installable:
         return None
-    for name, info in sorted((feed.get('assets') or {}).items()):
+    files = feed.get('assets') or {}
+    if ch.kind == 'macos':
+        # Apart from the rest, so 0.5.0, which does not check the macOS
+        # version, never finds them (packaging/release-feed.py). Feeds before
+        # that keep them with the others.
+        files = (feed.get('macos') or {}).get('assets') or files
+    for name, info in sorted(files.items()):
         if re.search(ch.pattern, name) and isinstance(info, dict) and info.get('sha256'):
             return name, asset_url(feed, name, info), info
     return None
+
+
+def macos_version() -> str:
+    "The macOS this Mac runs, '14.5'; '' on other systems."
+    import platform
+
+    return platform.mac_ver()[0]
+
+
+def macos_needed(feed: dict) -> str:
+    "The macOS the release needs, when this Mac has an older one; '' when it will run here."
+    need, have = (feed.get('macos') or {}).get('minimum'), macos_version()
+    if need and have and update.parse_version(have) < update.parse_version(need):
+        return re.sub(r'(\.0)+$', '', need)
+    return ''
 
 
 def asset_url(feed: dict, name: str, info: dict) -> str:
@@ -640,6 +665,17 @@ def _make_dialog_class():
             self.build(plugin_updates)
             update._save_notified(version_str)
 
+            need = macos_needed(self.feed)
+            if need:
+                self.state = 'too-old'
+                self.show_status(
+                    _('This version needs macOS {need} or newer, and this Mac has macOS {have}. You can keep using {app} {cur}.').format(
+                        need=need, have=macos_version(), app=zen_display_name, cur=zen_version
+                    )
+                )
+                self.primary.setText(_('OK'))
+                self.cancel.setVisible(False)
+                return
             if self.asset is None:
                 self.state = 'elsewhere'
                 self.show_status(self.channel.how or _('Download it from the releases page and install it the same way as before.'))
@@ -785,6 +821,8 @@ def _make_dialog_class():
                 self.start_install()
             elif self.state == 'not-writable':
                 self.open_installer()
+            elif self.state == 'too-old':
+                QDialog.accept(self)
             elif self.state == 'elsewhere':
                 if self.channel.kind not in ('homebrew', 'flatpak', 'store'):
                     open_url(QUrl(update.release_url()))

@@ -341,6 +341,7 @@ jobs:
       # The release feed the app's update check reads (src/calibre_zen/update.py):
       # the versions, the release page, and every file with its digest, size and
       # address, which the in-app download (src/calibre_zen/upgrade.py) fetches.
+      # The macOS files sit apart, with the oldest macOS they open on.
       # GitHub serves the newest *published* release's copy at
       # releases/latest/download/latest.json, so a draft announces nothing.
       - name: Release feed
@@ -348,32 +349,8 @@ jobs:
           ZEN: ${{ needs.version.outputs.zen }}
           CALIBRE: ${{ needs.version.outputs.calibre }}
         run: |
-          python3 - <<'EOF'
-          import glob, json, os
-          from urllib.parse import quote
-          zen, calibre = os.environ['ZEN'], os.environ['CALIBRE']
-          tag = os.environ['RELEASE_TAG']
-          files = f'https://github.com/${{ github.repository }}/releases/download/{tag}'
-          assets = {}
-          for f in sorted(glob.glob('packages/*.sha256')):
-              digest, name = open(f).read().split()
-              name = os.path.basename(name)
-              assets[name] = {
-                  'sha256': digest,
-                  'size': os.path.getsize(os.path.join('packages', name)),
-                  'url': f'{files}/{quote(name)}',
-              }
-          feed = {
-              'zen_version': zen,
-              'calibre_version': calibre,
-              'url': f'https://github.com/${{ github.repository }}/releases/tag/{tag}',
-              'assets': assets,
-          }
-          with open('packages/latest.json', 'w') as f:
-              json.dump(feed, f, indent=2, sort_keys=True)
-              f.write('\n')
-          print(open('packages/latest.json').read())
-          EOF
+          python3 packaging/release-feed.py packages --zen "$ZEN" --calibre "$CALIBRE" \
+            --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY"
 
       - name: What we are releasing
         run: ls -la packages && cat packages/*.sha256
