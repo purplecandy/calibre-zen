@@ -356,7 +356,8 @@ The channel from a push to a user's machine, and what each part promises:
    release. Nothing else is edited by hand to make one.
 2. **The release publishes its own feed.** The release job writes
    `latest.json` beside the packages -- the zen and calibre versions, the
-   release page, every file with its sha256 and size -- and GitHub serves the
+   release page, every file with its sha256 and size, and the oldest macOS
+   the Mac files open on (`packaging/release-feed.py`) -- and GitHub serves the
    newest *published* release's copy at
 
        https://github.com/purplecandy/calibre-zen/releases/latest/download/latest.json

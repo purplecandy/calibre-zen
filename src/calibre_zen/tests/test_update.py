@@ -22,6 +22,7 @@ from qt.core import QWidget
 
 from calibre_zen import update, upgrade
 from calibre_zen.tests.base import ZenTestCase, process_events, wait_until
+from calibre_zen.tests.test_identity import repo_root
 
 
 def sha(data: bytes) -> str:
@@ -149,6 +150,38 @@ class TestDownload(ZenTestCase, Fixtures):
         portable = upgrade.Channel('portable', r'-portable-installer-[\d.]+\.exe$')
         self.assertIsNone(upgrade.asset_for(feed, portable), 'this feed has no portable installer')
         self.assertIsNone(upgrade.asset_for(feed, upgrade.Channel('flatpak', how='x')))
+
+    def test_the_mac_files_are_hidden_from_updaters_that_do_not_check(self):
+        """
+        The feed the release job writes. 0.5.0 looks only in `assets`, and
+        would put an app that needs a newer macOS over one that works.
+        """
+        import runpy
+
+        d = self.mkdtemp()
+        for name in ('calibre-zen-9.9.9-macos.dmg', 'calibre-zen-9.9.9-windows-x64.msi'):
+            with open(os.path.join(d, name), 'wb') as f:
+                f.write(PACKAGE)
+            with open(os.path.join(d, name + '.sha256'), 'w') as f:
+                f.write(f'{sha(PACKAGE)}  {name}\n')
+        script = os.path.join(repo_root(), 'packaging', 'release-feed.py')
+        feed = runpy.run_path(script)['feed'](d, '9.9.9', '9.21.0', 'v9.9.9', 'o/r')
+        self.assertEqual(list(feed['assets']), ['calibre-zen-9.9.9-windows-x64.msi'])
+        self.assertGreaterEqual(update.parse_version(feed['macos']['minimum']), (14, 0, 0))
+
+        mac = upgrade.Channel('macos', r'-macos\.dmg$')
+        name, url, info = upgrade.asset_for(feed, mac)
+        self.assertEqual(name, 'calibre-zen-9.9.9-macos.dmg')
+        self.assertEqual(url, 'https://github.com/o/r/releases/download/v9.9.9/calibre-zen-9.9.9-macos.dmg')
+        self.assertEqual((info['sha256'], info['size']), (sha(PACKAGE), len(PACKAGE)))
+        self.assertEqual(upgrade.asset_for(feed, MSI)[0], 'calibre-zen-9.9.9-windows-x64.msi')
+
+    def test_which_macs_a_release_opens_on(self):
+        feed = {'macos': {'minimum': '15.0.0'}}
+        for have, need in (('14.7.1', '15'), ('15.0', ''), ('15.6.1', ''), ('26.1', ''), ('', '')):
+            with self.subTest(have), mock.patch.object(upgrade, 'macos_version', lambda have=have: have):
+                self.assertEqual(upgrade.macos_needed(feed), need)
+                self.assertEqual(upgrade.macos_needed({'assets': {}}), '', 'an older feed has no minimum')
 
     def test_an_older_feed_still_says_where_its_files_are(self):
         feed = {'url': 'https://github.com/o/r/releases/tag/v1.2.3'}
@@ -396,6 +429,22 @@ class TestDialog(ZenTestCase, Fixtures):
         self.assertEqual(d.status.text(), ch.how)
         self.assertEqual(d.primary.text(), 'OK')
         self.assertFalse(d.cancel.isVisible(), 'nothing to put off')
+
+    def test_a_mac_too_old_for_the_release_downloads_nothing(self):
+        feed = self.make_feed(self.mkdtemp())
+        feed['macos'] = {'minimum': '15.0.0', 'assets': {'calibre-zen-9.9.9-macos.dmg': feed['assets'].pop('calibre-zen-9.9.9-macos.dmg')}}
+        mac = upgrade.Channel('macos', r'-macos\.dmg$', target='/Applications/Calibre Zen.app')
+        with mock.patch.object(upgrade, 'macos_version', lambda: '14.5'):
+            d = self.dialog(mac, feed)
+        self.assertEqual(d.state, 'too-old')
+        self.assertIn('needs macOS 15 or newer, and this Mac has macOS 14.5', d.status.text())
+        self.assertTrue(d.cancel.isHidden(), 'nothing to put off')
+        with mock.patch.object(d, 'start_download') as start:
+            d.primary.click()
+        start.assert_not_called()
+        self.assertEqual(os.listdir(self.dir), [])
+        with mock.patch.object(upgrade, 'macos_version', lambda: '15.1'):
+            self.assertEqual(self.dialog(mac, feed).state, 'offer')
 
     def test_the_dialog_follows_the_design_guide(self):
         from qt.core import QPushButton
