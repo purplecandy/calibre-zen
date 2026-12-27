@@ -204,6 +204,12 @@ list in `centre/`. Read that part's section in the overlay README first.
 - Why: both keep calibre's data and behaviour underneath, so an upstream
   change to either still reaches the user.
 
+
+### W9 · A person can undo it · must
+
+A change that writes to the user's library or settings in a new way can be
+undone from the app: a setting, a menu or the part's off switch.
+
 ## The content server
 
 Paths: `src/calibre_zen/web/**`, `src/calibre_zen/host/**`, `src/calibre/srv/**`
@@ -286,11 +292,6 @@ chooses Send. No heartbeat, no usage ping.
 
 No local variables, user names, library paths, book titles or plugin
 names. Paths under home become `~`.
-
-### P3 · A person can undo it · must
-
-A change that writes to the user's library or settings in a new way can be
-undone from the app: a setting, a menu or the part's off switch.
 
 ## Tests
 
