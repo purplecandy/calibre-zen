@@ -815,11 +815,11 @@ class ZipFile:
             self.filename = file
             modeDict = {'r': 'rb', 'w': 'wb', 'a': 'r+b'}
             try:
-                self.fp = open(file, modeDict[mode])  # ruff: ignore[open-file-with-context-handler]
+                self.fp = open(file, modeDict[mode])  # ruff: ignore[open-file-without-context-manager]
             except OSError:
                 if mode == 'a':
                     mode = key = 'w'
-                    self.fp = open(file, modeDict[mode])  # ruff: ignore[open-file-with-context-handler]
+                    self.fp = open(file, modeDict[mode])  # ruff: ignore[open-file-without-context-manager]
                 else:
                     raise
         else:
@@ -1263,12 +1263,12 @@ class ZipFile:
             return targetpath
 
         try:
-            target = open(targetpath, 'wb')  # ruff: ignore[open-file-with-context-handler]
+            target = open(targetpath, 'wb')  # ruff: ignore[open-file-without-context-manager]
         except IsADirectoryError:
             return targetpath
         except OSError:
             targetpath = os.path.join(os.path.dirname(targetpath), sanitize_file_name(os.path.basename(targetpath)))
-            target = open(targetpath, 'wb')  # ruff: ignore[open-file-with-context-handler]
+            target = open(targetpath, 'wb')  # ruff: ignore[open-file-without-context-manager]
 
         with target:
             if max(member.compress_size, member.file_size) > 256 * 1024 * 1024:
@@ -1683,7 +1683,7 @@ def safe_replace(
             ZipFile(zipstream_or_path, 'r') as z,
             tempfile.NamedTemporaryFile(prefix=prefix, dir=parent_dir, delete=False) as temp,
         ):
-            clone_file_metadata(z.fp.fileno(), temp.fileno(), temp.name)  # ty: ignore[unresolved-attribute]
+            clone_file_metadata(z.fp.fileno(), temp.fileno(), temp.name)  # ty: ignore[missing-union-attribute]
             do_replace(z, temp, name, datastream, extra_replacements, add_missing)
         try:
             os.replace(temp.name, path)

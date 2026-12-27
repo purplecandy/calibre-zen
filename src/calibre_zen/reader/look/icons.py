@@ -102,6 +102,8 @@ MAP = {
     'justify-right': 'align-right',
     'library': 'books',
     'link': 'link',
+    # Read aloud's sleep timer.
+    'moon': 'moon',
     'off': 'power',
     'ol': 'list-numbers',
     'outdent': 'indent-decrease',
@@ -128,6 +130,7 @@ MAP = {
     'strikethrough': 'strikethrough',
     'subscript': 'subscript',
     'superscript': 'superscript',
+    'table': 'table',
     'tags': 'tags',
     'toc': 'list-tree',
     'trash': 'trash',
@@ -160,9 +163,9 @@ GLYPH_DIR = os.path.join(ASSETS, 'tabler')
 # One symbol, id and all. The sprite is machine-written by
 # imgsrc/srv/generate.py, so a symbol never nests another and never carries a
 # '>' inside an attribute.
-_SYMBOL = re.compile(rb'<symbol\b(?P<attrs>[^>]*)>(?P<body>.*?)</symbol\s*>', re.S)
+_SYMBOL = re.compile(rb'<symbol\b(?P<attrs>[^>]*)>(?P<body>.*?)</symbol\s*>', re.DOTALL)
 _ID = re.compile(rb'''\bid\s*=\s*(?:"icon-([^"]+)"|'icon-([^']+)')''')
-_SVG_BODY = re.compile(r'<svg\b[^>]*>(?P<body>.*)</svg\s*>', re.S)
+_SVG_BODY = re.compile(r'<svg\b[^>]*>(?P<body>.*)</svg\s*>', re.DOTALL)
 # Tabler starts each glyph with an invisible 24x24 box so that a stroke has a
 # frame in tools that crop to ink. Nothing here needs it.
 _FRAME = re.compile(r'<path\b[^>]*\bstroke="none"[^>]*/>\s*')

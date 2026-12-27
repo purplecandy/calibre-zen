@@ -219,6 +219,29 @@ def key(widget, k) -> None:
     process_events()
 
 
+class TestButtonIconSize(ZenTestCase):
+    "calibre 9.21's Qt grew a styled button's icon from 16px to 21px, which squeezed the labels beside it."
+
+    def test_default_size_is_the_token(self):
+        from qt.core import QCheckBox, QRadioButton, QToolButton
+
+        from calibre_zen.theme.tokens import components
+
+        app()
+        for cls in (QPushButton, QToolButton, QCheckBox, QRadioButton):
+            size = cls().iconSize()
+            self.assertEqual((size.width(), size.height()), (components.BUTTON_ICON_SIZE,) * 2, cls.__name__)
+
+    def test_a_size_set_in_code_still_wins(self):
+        from qt.core import QSize, QToolButton
+
+        app()
+        for cls in (QPushButton, QToolButton):
+            button = cls()
+            button.setIconSize(QSize(30, 30))
+            self.assertEqual(button.iconSize().width(), 30, cls.__name__)
+
+
 class TestRating(ZenTestCase):
     """
     calibre's RatingEditor, redrawn as five stars (rating.py). Driven the way

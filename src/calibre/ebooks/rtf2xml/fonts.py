@@ -14,9 +14,26 @@ import os
 import sys
 
 from calibre.ebooks.rtf2xml import copy
+from calibre.ebooks.rtf2xml.default_encoding import FONT_CHARSET_CODE_PAGES
 from calibre.ptempfile import better_mktemp
 
 from . import open_for_read, open_for_write
+
+# Separates the name of a font from its code page in the names of fonts that
+# share their name with fonts of other code pages, removed before output
+CODE_PAGE_MARKER = '\ue000'
+
+
+def strip_code_page_marker(line: str) -> str:
+    """
+    Remove the code page from the font names in line
+    """
+    while (start := line.find(CODE_PAGE_MARKER)) > -1:
+        end = start + 1
+        while end < len(line) and line[end] not in '<>\n':
+            end += 1
+        line = line[:start] + line[end:]
+    return line
 
 
 class Fonts:
@@ -67,7 +84,12 @@ class Fonts:
             'after_font_table': self.__after_font_table_func,
             'font_in_table': self.__font_in_table_func,
         }
-        self.__font_table = {}
+        self.__font_table: dict[str, str] = {}
+        # the code page of each font number, from its \fcharset
+        self.__font_num_code_pages: dict[str, str | None] = {}
+        # the code page of each font name, as in self.__font_table
+        self.__font_code_pages: dict[str, str] = {}
+        self.__code_page: str | None = None
         # individual font written
         self.__wrote_ind_font = 0
 
@@ -100,11 +122,13 @@ class Fonts:
             the test string (for the font name) to ''
         """
         if self.__token_info == 'mi<mk<fonttb-end':
+            self.__name_fonts_by_code_page()
             self.__state = 'after_font_table'
         elif self.__token_info == 'mi<mk<fontit-beg':
             self.__state = 'font_in_table'
             self.__font_num = self.__default_font_num
             self.__text_line = ''
+            self.__code_page = None
         # self.__write_obj.write(line)
 
     def __font_in_table_func(self, line: str) -> None:
@@ -132,9 +156,13 @@ class Fonts:
             self.__state = 'font_table'
             self.__text_line = self.__text_line[:-1]  # get rid of last ';'
             self.__font_table[self.__font_num] = self.__text_line
+            self.__font_num_code_pages[self.__font_num] = self.__code_page
+            self.__code_page = None
             self.__write_obj.write(f'mi<tg<empty-att_<font-in-table<name>{self.__text_line}<num>{self.__font_num}\n')
         elif self.__token_info == 'cw<ci<font-style':
             self.__font_num = line[20:-1]
+        elif self.__token_info == 'cw<ci<font-chset':
+            self.__code_page = FONT_CHARSET_CODE_PAGES.get(line[20:-1])
         elif self.__token_info in {'tx<nu<__________', 'tx<ut<__________'}:
             self.__text_line += line[17:-1]
         elif self.__token_info == 'mi<mk<fonttb-end':
@@ -152,6 +180,24 @@ class Fonts:
         """
         if not self.__wrote_ind_font:
             self.__write_obj.write('mi<tg<empty-att_<font-in-table<name>Times<num>0\n')
+        self.__name_fonts_by_code_page()
+
+    def __name_fonts_by_code_page(self) -> None:
+        """
+        Give the fonts that share their name with fonts of other code pages a
+        name with their code page, so that the code page of their text is
+        known after font numbers are replaced by names.
+        """
+        name_code_pages: dict[str, set[str | None]] = {}
+        for num, name in self.__font_table.items():
+            name_code_pages.setdefault(name, set()).add(self.__font_num_code_pages.get(num))
+        for num, name in tuple(self.__font_table.items()):
+            code_page = self.__font_num_code_pages.get(num)
+            if len(name_code_pages[name]) > 1 and name not in self.__special_font_list:
+                name = f'{name}{CODE_PAGE_MARKER}{code_page or ""}'
+                self.__font_table[num] = name
+            if code_page is not None:
+                self.__font_code_pages[name] = code_page
 
     def __after_font_table_func(self, line: str) -> None:
         """
@@ -217,3 +263,10 @@ class Fonts:
         copy_obj.rename(self.__write_to, self.__file)
         os.remove(self.__write_to)
         return self.__special_font_dict
+
+    def font_code_pages(self) -> dict[str, str]:
+        """
+        Return the code page of the characters in each font, by font name, for
+        the fonts that specify one with \\fcharset. Call after convert_fonts().
+        """
+        return dict(self.__font_code_pages)

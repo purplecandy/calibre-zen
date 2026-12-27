@@ -7,6 +7,7 @@ import re
 import shutil
 import struct
 import textwrap
+from functools import cached_property
 from typing import IO, TYPE_CHECKING, cast
 
 from lxml import etree, html
@@ -23,6 +24,7 @@ from calibre.ebooks.mobi.huffcdic import HuffReader
 from calibre.ebooks.mobi.reader.headers import BookHeader
 from calibre.utils import StreamOrPath
 from calibre.utils.cleantext import clean_ascii_chars, clean_xml_chars
+from calibre.utils.filenames import is_existing_subpath
 from calibre.utils.img import AnimatedGIF, gif_data_to_png_data, save_cover_data_to
 from calibre.utils.imghdr import what
 from calibre.utils.localization import _
@@ -30,6 +32,8 @@ from calibre.utils.logging import default_log
 from calibre.utils.xml_parse import safe_html_fromstring
 
 if TYPE_CHECKING:
+    import unittest
+
     from lxml.etree import _Element
 
     from calibre.utils.logging import Log
@@ -225,8 +229,8 @@ class MobiReader:
             self.processed_html = strip_encoding_declarations(self.processed_html)
             # These trip up the html5 parser causing all content to be placed
             # under the <guide> tag
-            self.processed_html = re.sub(r'<metadata>.+?</metadata>', '', self.processed_html, flags=re.I)
-            self.processed_html = re.sub(r'<guide>.+?</guide>', '', self.processed_html, flags=re.I)
+            self.processed_html = re.sub(r'<metadata>.+?</metadata>', '', self.processed_html, flags=re.IGNORECASE)
+            self.processed_html = re.sub(r'<guide>.+?</guide>', '', self.processed_html, flags=re.IGNORECASE)
             try:
                 root = parse(self.processed_html, maybe_xhtml=False, keep_doctype=False, sanitize_names=True)
             except Exception:
@@ -338,16 +342,6 @@ class MobiReader:
             css.append(f'.{cls} {{ {rule} }}\n\n')
         write_as_utf8('styles.css', ''.join(css))
 
-        if self.book_header.exth is not None or self.embedded_mi is not None:
-            self.log.debug('Creating OPF...')
-            ncx = io.BytesIO()
-            opf, ncx_manifest_entry = self.create_opf(htmlfile, guide, root)
-            with open(os.path.splitext(htmlfile)[0] + '.opf', 'wb') as f:
-                opf.render(f, ncx, ncx_manifest_entry)
-            ncx = ncx.getvalue()
-            if ncx:
-                write_as_utf8(os.path.splitext(htmlfile)[0] + '.ncx', ncx)
-
     def read_embedded_metadata(self, root: _Element, elem: _Element, guide: _Element | None) -> None:
         raw = b'<?xml version="1.0" encoding="utf-8" ?>\n<package>' + html.tostring(elem, encoding='utf-8') + b'</package>'  # ty: ignore[no-matching-overload] works with any element
         stream = io.BytesIO(raw)
@@ -368,7 +362,7 @@ class MobiReader:
                             if reached and elem.tag == 'img':
                                 cover = elem.get('src', None)
                                 self.embedded_mi.cover = cover
-                                elem.getparent().remove(elem)  # ty: ignore[unresolved-attribute] elem is a descendant of root
+                                elem.getparent().remove(elem)  # ty: ignore[missing-union-attribute] elem is a descendant of root
                                 break
                     break
 
@@ -647,7 +641,7 @@ class MobiReader:
         for tag in forwardable_anchors:
             block = tag.getnext()
             assert block is not None  # forwardable anchors are always followed by a block tag
-            tag.getparent().remove(tag)  # ty: ignore[unresolved-attribute] tag was inserted into a parent above
+            tag.getparent().remove(tag)  # ty: ignore[missing-union-attribute] tag was inserted into a parent above
 
             if 'id' in block.attrib:
                 tag.tail = block.text
@@ -661,13 +655,14 @@ class MobiReader:
             br.tag = 'div'
 
     def get_left_whitespace(self, tag: _Element) -> float:
+        p_indent, blockquote_margin = self.default_left_whitespace
 
         def whitespace(tag: _Element) -> float:
             lm = ti = 0.0
             if tag.tag == 'p':
-                ti = unit_convert('1.5em', 12, 500, 166)
+                ti = p_indent
             if tag.tag == 'blockquote':
-                lm = unit_convert('2em', 12, 500, 166)
+                lm = blockquote_margin
             lm = self.left_margins.get(tag, lm)
             ti = self.text_indents.get(tag, ti)
             try:
@@ -688,6 +683,10 @@ class MobiReader:
 
         return ans
 
+    @cached_property
+    def default_left_whitespace(self) -> tuple[float, float]:
+        return float(unit_convert('1.5em', 12, 500, 166)), float(unit_convert('2em', 12, 500, 166))
+
     def create_opf(self, htmlfile: str, guide: _Element | None = None, root: _Element | None = None) -> tuple[OPFCreator, str | None]:
         mi = getattr(self.book_header.exth, 'mi', self.embedded_mi)
         if mi is None:
@@ -705,8 +704,11 @@ class MobiReader:
         cover = opf.cover
         cover_copied = None
         if cover is not None:
-            cover = cover.replace('/', os.sep)
-            if os.path.exists(cover):
+            # The cover can come from the embedded metadata in the book, make
+            # sure it is inside the extracted book
+            base = os.path.dirname(os.path.abspath(htmlfile))
+            cover = os.path.join(base, cover.replace('/', os.sep))
+            if is_existing_subpath(cover, base):
                 ncover = 'images' + os.sep + 'calibre_cover.jpg'
                 if os.path.exists(ncover):
                     os.remove(ncover)
@@ -758,7 +760,7 @@ class MobiReader:
                             text = replace_entities(text)
                             item = tocobj.add_item(toc.partition('#')[0], href[1:], text)
                             # left_space is a dynamic attribute used only by structure_toc()
-                            item.left_space = int(self.get_left_whitespace(x))  # ty: ignore[unresolved-attribute]
+                            item.left_space = int(self.get_left_whitespace(x))  # ty: ignore[missing-attribute]
                             found = True
                     if reached and found and x.get('class', None) == 'mbp_pagebreak':
                         break
@@ -771,7 +773,7 @@ class MobiReader:
     def structure_toc(self, toc: TOC) -> TOC:
         indent_vals = set()
         for item in toc:
-            indent_vals.add(item.left_space)  # ty: ignore[unresolved-attribute] set in create_opf()
+            indent_vals.add(item.left_space)  # ty: ignore[missing-attribute] set in create_opf()
         if len(indent_vals) > 6 or len(indent_vals) < 2:
             # Too many or too few levels, give up
             return toc
@@ -789,7 +791,7 @@ class MobiReader:
             return newtoc
 
         for item in toc:
-            level = indent_vals.index(item.left_space)  # ty: ignore[unresolved-attribute] set in create_opf()
+            level = indent_vals.index(item.left_space)  # ty: ignore[missing-attribute] set in create_opf()
             parent = find_parent(level)
             last_found[level] = parent.add_item(item.href, item.fragment, item.text)
 
@@ -902,8 +904,11 @@ class MobiReader:
         processed_html.append(self.mobi_html[pos:])
         processed_html = b''.join(processed_html)
 
-        # Remove anchors placed inside entities
-        self.processed_html = re.sub(rb'&([^;]*?)(<a id="filepos\d+"></a>)([^;]*);', rb'&\1\3;\2', processed_html)
+        # Remove anchors placed inside entities. Entity names are short and
+        # consist only of alphanumerics and #, so restrict the match to those,
+        # otherwise the regex is quadratic for text containing many bare &
+        # characters, see https://bugs.launchpad.net/bugs/2180200
+        self.processed_html = re.sub(rb'&([a-zA-Z0-9#]{0,32})(<a id="filepos\d+"></a>)([a-zA-Z0-9#]{0,32});', rb'&\1\3;\2', processed_html)
 
     def extract_images(self, processed_records: list[int], output_dir: str) -> dict[int, str]:
         self.log.debug('Extracting images...')
@@ -913,13 +918,15 @@ class MobiReader:
         image_index = 0
         self.image_names = []
         image_name_map: dict[int, str] = {}
+        seen_records = set(processed_records)
         start = getattr(self.book_header, 'first_image_index', -1)
         if start > self.num_sections or start < 0:
             # BAEN PRC files have bad headers
             start = 0
         for i in range(start, self.num_sections):
-            if i in processed_records:
+            if i in seen_records:
                 continue
+            seen_records.add(i)
             processed_records.append(i)
             data = self.sections[i][0]
             image_index += 1
@@ -986,3 +993,32 @@ def test_mbp_regex() -> None:
         ans = MobiReader.PAGE_BREAK_PAT.sub(r'\1', raw)
         if ans != m:
             raise Exception(f'{ans!r} != {m!r} for {raw!r}')
+
+
+def find_tests() -> unittest.TestSuite:
+    import unittest
+
+    from calibre.utils.logging import DevNull
+
+    class TestMobi6Reader(unittest.TestCase):
+        def test_mbp_regex(self) -> None:
+            test_mbp_regex()
+
+        def add_anchors(self, raw: bytes) -> str:
+            mr = MobiReader.__new__(MobiReader)
+            mr.log = DevNull()
+            mr.mobi_html = raw
+            mr.add_anchors()
+            return cast('bytes', mr.processed_html).decode()
+
+        def test_anchors_in_entities(self) -> None:
+            # filepos 5 points into the middle of the &amp; entity
+            self.assertEqual(self.add_anchors(b'<p>x&amp;y <a filepos=5>t</a></p>'), '<p>x&amp;<a id="filepos5"></a>y <a filepos=5>t</a></p>')
+            self.assertEqual(self.add_anchors(b'<p>x&#x2014;y <a filepos=6>t</a></p>'), '<p>x&#x2014;<a id="filepos6"></a>y <a filepos=6>t</a></p>')
+            # Bare & characters with an anchor and a ; following later must be left alone
+            self.assertEqual(self.add_anchors(b'<p>A & B; <a filepos=7>t</a></p>'), '<p>A & <a id="filepos7"></a>B; <a filepos=7>t</a></p>')
+            # Used to be quadratic in the number of bare & characters
+            raw = b'<p>' + b'WORD & ' * 50000 + b'</p><a filepos=10>t</a>'
+            self.assertIn('<a id="filepos10"></a>', self.add_anchors(raw))
+
+    return unittest.defaultTestLoader.loadTestsFromTestCase(TestMobi6Reader)

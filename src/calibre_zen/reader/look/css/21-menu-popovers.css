@@ -36,7 +36,7 @@
 /* The row of sample sizes: a segmented strip. Each "Aa" is set at the size it
    stands for (an inline font size, which is the point of it) and is a button
    of its own. */
-#book-overlay [id^="font-size-prefs"] > datalist {
+#book-overlay [id^="font-size-prefs"] > div[role="group"] {
   gap: 2px;
   align-items: center !important;
   justify-content: space-between !important;
@@ -45,7 +45,7 @@
   border: 1px solid var(--zen-border-weak);
   border-radius: calc(var(--zen-radius-control) + 3px);
 }
-#book-overlay [id^="font-size-prefs"] > datalist > option {
+#book-overlay [id^="font-size-prefs"] > div[role="group"] > button.quick-size {
   flex: 1 1 0;
   min-height: 32px;
   box-sizing: border-box;
@@ -61,11 +61,11 @@
     background-color var(--zen-duration-fast) var(--zen-ease),
     color var(--zen-duration-fast) var(--zen-ease);
 }
-#book-overlay [id^="font-size-prefs"] > datalist > option:hover {
+#book-overlay [id^="font-size-prefs"] > div[role="group"] > button.quick-size:hover {
   background: var(--zen-hover) !important;
   color: var(--zen-fg);
 }
-#book-overlay [id^="font-size-prefs"] > datalist > option.current {
+#book-overlay [id^="font-size-prefs"] > div[role="group"] > button.quick-size[aria-pressed="true"] {
   background: var(--zen-surface) !important;
   color: var(--zen-fg);
   box-shadow:
@@ -74,12 +74,12 @@
 }
 
 /* Slider and number field */
-#book-overlay [id^="font-size-prefs"] > div:nth-of-type(1) {
+#book-overlay [id^="font-size-prefs"] > div:nth-of-type(2) {
   align-items: center;
   gap: 12px;
   margin-top: 16px !important;
 }
-#book-overlay [id^="font-size-prefs"] > div:nth-of-type(1) > span {
+#book-overlay [id^="font-size-prefs"] > div:nth-of-type(2) > span {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -152,7 +152,7 @@
 
 /* The sample, on a plate of its own. Its font size is inline and is the
    reader's current choice; the plate clips what does not fit, as upstream does. */
-#book-overlay [id^="font-size-prefs"] > div:nth-of-type(2) {
+#book-overlay [id^="font-size-prefs"] > div:nth-of-type(3) {
   box-sizing: border-box;
   align-items: center;
   margin-top: 16px !important;
@@ -263,11 +263,11 @@
 }
 
 /* each button: an icon on a round hit area */
-#book-read-aloud-overlay > [id^="bar-"] svg.simple-link {
+#book-read-aloud-overlay > [id^="bar-"] button.simple-link {
   box-sizing: content-box;
   flex: none;
-  width: 18px !important;
-  height: 18px !important;
+  width: 18px;
+  height: 18px;
   margin: 0 !important;
   padding: 8px;
   color: var(--zen-fg);
@@ -278,13 +278,21 @@
     transform var(--zen-duration-fast) var(--zen-ease),
     box-shadow var(--zen-duration-fast) var(--zen-ease);
 }
-#book-read-aloud-overlay > [id^="bar-"] svg.simple-link:hover {
-  color: var(--zen-fg);
+#book-read-aloud-overlay > [id^="bar-"] button.simple-link:hover {
   background: var(--zen-hover);
 }
-#book-read-aloud-overlay > [id^="bar-"] svg.simple-link:active {
+#book-read-aloud-overlay > [id^="bar-"] button.simple-link:active {
   background: var(--zen-pressed);
   transform: scale(0.94); /* upstream scales by 1.5 on press, which is a jump here */
+}
+#book-read-aloud-overlay > [id^="bar-"] button.simple-link:focus-visible {
+  outline: none;
+  box-shadow: var(--zen-ring);
+}
+#book-read-aloud-overlay > [id^="bar-"] button.simple-link > svg {
+  display: block;
+  width: 18px !important;
+  height: 18px !important;
 }
 
 /* the hint under the buttons */

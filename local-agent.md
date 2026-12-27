@@ -1,5 +1,6 @@
 initialize_command: ./setup.py build
 initialize_command: ./setup.py gui
+copy_build_artifacts: build src/calibre/plugins *_ui.py :!bypy :!.venv
 copy_resource: .build-cache
 copy_resource: .cache
 copy_resource: .ruff_cache
@@ -8,7 +9,6 @@ copy_resource: translations
 copy_resource: resources
 copy_resource: ~/.local/share/calibre-dbin
 copy_resource: ~/.local/lib/python3.14/site-packages/apify_fingerprint_datapoints
-env PODOFO_PREFIX /opt/podofo-1
 prepend_to_path: develop
 pre_commit: ./setup.py fmt
 
@@ -22,6 +22,7 @@ This is a multi-language repository. Adhere strictly to the idiomatic styling, p
 - **Error Handling**: Implement explicit error handling. Avoid silent failures or empty catch blocks.
 - **Dependency Minimization**: Use existing project utilities and native standard libraries before suggesting new external packages.
 - **Local Context**: Search the codebase for existing patterns before writing boilerplate structure from scratch.
+- **Fast tests**: When writing tests keep them robust, focused and fast, overall runtime of the full test suite is very important.
 
 ## Project Execution Workflows
 You must always use the following custom scripts to build, verify, and test changes. Do not use generic toolchains such as `pytest`. 
@@ -52,6 +53,9 @@ ebook-convert recipes/filename.recipe output.epub --test
 
 When writing tests if the test needs a QApplication, it must run in a worker
 process.
+
+When making changes to pyj files, you might need to clear the build cache in 
+.build-cache/pyj before re-building otherwise you get circular import errors.
 
 ## Verification Pipeline
 Before declaring a task complete, you must follow this exact verification lifecycle:

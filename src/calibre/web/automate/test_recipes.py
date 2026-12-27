@@ -24,6 +24,7 @@ from calibre.web.automate import recipes
 from calibre.web.automate.bot_check import retry_bot_checks
 from calibre.web.automate.browser import Warmup
 from calibre.web.automate.test_camoufox import TEST_MAX_MOVE_TIME, TEST_TYPING_WPM, installed_camoufox
+from calibre.web.automate.test_download_deps import installed_download_deps
 
 if TYPE_CHECKING:
     from calibre.web.automate.download_deps import Install
@@ -448,6 +449,7 @@ class TestRecipeBrowser(unittest.TestCase):
         install = installed_camoufox()
         if install is None:
             raise unittest.SkipTest('the camoufox browser is not installed')
+        cls.enterClassContext(installed_download_deps())
         # Given to every browser so that none of them installs or updates it
         cls.install = install
         cls.server = Server()
@@ -792,9 +794,27 @@ class TestRecipeBrowser(unittest.TestCase):
         self.assertEqual(self.server.count_for('/latin1.html'), 1)
 
 
+class TestRecipeCollection(unittest.TestCase):
+    def test_recipes_collection_records_browser_type(self) -> None:
+        "The GUI finds the recipes that need Camoufox from the recipe collection"
+        from calibre.utils.xml_parse import safe_xml_fromstring
+        from calibre.web.feeds.news import BasicNewsRecipe
+        from calibre.web.feeds.recipes.collection import serialize_collection
+
+        class Plain(BasicNewsRecipe):
+            title = 'Plain'
+
+        class Hidden(BasicNewsRecipe):
+            title = 'Hidden'
+            browser_type = 'camoufox'
+
+        root = safe_xml_fromstring(serialize_collection({'custom:1': Plain, 'custom:2': Hidden}))
+        self.assertEqual({r.get('id'): r.get('browser_type') for r in root}, {'custom:1': 'mechanize', 'custom:2': 'camoufox'})
+
+
 def find_tests() -> unittest.TestSuite:
     ans = unittest.TestSuite()
-    for cls in (TestRecipeBotCheck, TestRecipeWarmupUrls, TestRecipeSubmitFormArguments, TestRecipeFillField, TestRecipeBrowser):
+    for cls in (TestRecipeCollection, TestRecipeBotCheck, TestRecipeWarmupUrls, TestRecipeSubmitFormArguments, TestRecipeFillField, TestRecipeBrowser):
         ans.addTest(unittest.defaultTestLoader.loadTestsFromTestCase(cls))
     return ans
 

@@ -16,7 +16,7 @@ import re
 
 from calibre_zen.tests.base import ZenTestCase
 
-SYMBOL = re.compile(rb'<symbol\b[^>]*>.*?</symbol>', re.S)
+SYMBOL = re.compile(rb'<symbol\b[^>]*>.*?</symbol>', re.DOTALL)
 ID = re.compile(rb'\bid="(icon-[^"]+)"')
 
 SOLID = b'<path d="M1792 896q0 26-19 45l-256 256z"/>'

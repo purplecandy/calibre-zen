@@ -9,8 +9,10 @@ from calibre.ebooks.oeb.polish.kepubify import (
     DUMMY_TITLE_PAGE_NAME,
     KOBO_JS_NAME,
     Options,
+    is_probably_a_title_page,
     kepubify_html_data,
     kepubify_parsed_html,
+    kepubify_path,
     serialize_html,
     unkepubify_path,
 )
@@ -19,16 +21,21 @@ from calibre.ebooks.oeb.polish.tests.base import BaseTest, get_book_for_kepubify
 from calibre.utils.ipc.simple_worker import fork_job
 
 
+def kepubify_paths(paths: list[str], opts: Options) -> list[str]:
+    return [kepubify_path(path, opts=opts, allow_overwrite=True) for path in paths]
+
+
 class KepubifyTests(BaseTest):
     def test_kepubify(self) -> None:
-        def b(has_cover: bool = True, epub_version: str = '3') -> None:
-            path = get_book_for_kepubify(has_cover=has_cover, epub_version=epub_version)
-            opts = Options()._replace(remove_widows_and_orphans=True, remove_at_page_rules=True)
-            # Run in a worker process as generating the dummy cover for books
-            # without one needs a QApplication, which tests must not create
-            outpath = fork_job(
-                'calibre.ebooks.oeb.polish.kepubify', 'kepubify_path', args=(path,), kwargs={'opts': opts, 'allow_overwrite': True}, no_output=True
-            )['result']
+        variants = [(has_cover, epub_version) for has_cover in (True, False) for epub_version in '23']
+        paths = [get_book_for_kepubify(has_cover=has_cover, epub_version=epub_version) for has_cover, epub_version in variants]
+        opts = Options()._replace(remove_widows_and_orphans=True, remove_at_page_rules=True)
+        # Run in a worker process as generating the dummy cover for books
+        # without one needs a QApplication, which tests must not create. A
+        # single worker for all the books, as starting one is slow.
+        outpaths = fork_job('calibre.ebooks.oeb.polish.tests.kepubify', 'kepubify_paths', args=(paths, opts), no_output=True)['result']
+
+        def b(path: str, outpath: str, has_cover: bool) -> None:
             c = get_container(outpath, tweak_mode=True, ebook_cls=EpubContainer)
             spine_names = tuple(n for n, is_linear in c.spine_names)
             cname = 'titlepage.xhtml' if has_cover else f'{DUMMY_TITLE_PAGE_NAME}.xhtml'
@@ -55,9 +62,60 @@ class KepubifyTests(BaseTest):
                 if mt in OEB_DOCS or mt in OEB_STYLES or name.endswith('.opf'):
                     self.assertEqual(expected.open(name, 'rb').read(), actual.open(name, 'rb').read())
 
-        for has_cover in (True, False):
-            for epub_version in '23':
-                b(has_cover, epub_version)
+        for (has_cover, epub_version), path, outpath in zip(variants, paths, outpaths, strict=True):
+            with self.subTest(has_cover=has_cover, epub_version=epub_version):
+                b(path, outpath, has_cover)
+
+    def test_is_probably_a_title_page(self) -> None:
+        import os
+
+        from calibre.ebooks.oeb.polish.cover import find_cover_page, set_cover
+        from calibre.ebooks.oeb.polish.tests.structure import cmi, create_epub
+        from calibre.utils.resources import get_image_path
+
+        def html(body: str, head: str = '') -> str:
+            return (
+                '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><head><title>A Book</title>'
+                f'<style>body {{ text-align: center; padding: 0; margin: 0; }} @page {{ margin: 0 }}</style>{head}</head><body>{body}</body></html>'
+            )
+
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{}<image width="10" height="10" xlink:href="c.png"/></svg>'
+        long_title = 'A title that is very long, longer than fifty characters in total'
+        for body, expected in (
+            ('<div><img src="c.png" alt="A Book"/></div>', True),
+            (svg.format(''), True),
+            (svg.format(f'<title>{long_title}</title><desc>{long_title}</desc>'), True),
+            ('<h1>A Book</h1><p>By Someone</p>', True),
+            (f'<p>{long_title}</p>', False),
+            (svg.format('') + f'<p>{long_title}</p>', False),
+            ('<img src="a.png"/><img src="b.png"/>', False),
+            ('<p>x</p>' * 5 + svg.format(''), True),
+            ('<p>x</p>' * 11 + svg.format(''), False),
+        ):
+            root = parse(html(body))
+            self.assertIs(is_probably_a_title_page(root), expected, body)
+            # Detection must not modify the document
+            self.assertEqual(root.xpath('//*[local-name()="title"]/text()')[0], 'A Book')
+        self.assertTrue(is_probably_a_title_page(parse(html(f'<p>{long_title}</p>').replace('A Book', 'The Cover'))))
+
+        # calibre generated cover pages, which have the book title as the text
+        # alternative of the cover image, are title pages
+        for no_svg in (False, True):
+            ep = os.path.join(self.tdir, f'title-page-{no_svg}.epub')
+            with open(ep, 'wb') as f:
+                f.write(create_epub([cmi('a.html', html(f'<p>{long_title}</p>'))]).getvalue())
+            c = get_container(ep, tdir=os.path.join(self.tdir, f'title-page-{no_svg}'), tweak_mode=True)
+            metadata = c.opf_xpath('//opf:metadata')[0]
+            dc_title = metadata.makeelement('{http://purl.org/dc/elements/1.1/}title')
+            dc_title.text = long_title
+            metadata.append(dc_title)
+            c.dirty(c.opf_name)
+            set_cover(c, get_image_path('lt.png'), options={'no_svg': no_svg})
+            titlepage = find_cover_page(c)
+            assert titlepage is not None
+            root = c.parsed(titlepage)
+            self.assertIs(is_probably_a_title_page(root), True, no_svg)
+            self.assertFalse(is_probably_a_title_page(c.parsed('a.html')))
 
     def test_kepubify_html(self) -> None:
         prefix = f'''<?xml version='1.0' encoding='utf-8'?>

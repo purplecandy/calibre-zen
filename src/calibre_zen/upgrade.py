@@ -352,7 +352,7 @@ def stage_macos(dmg: str, app: str) -> str:
 def signing_team(app: str) -> str:
     "The Developer ID team an app is signed by; '' for ad-hoc or unsigned."
     r = subprocess.run(['codesign', '-dv', app], capture_output=True, text=True)
-    m = re.search(r'^TeamIdentifier=(.+)$', r.stderr or '', re.M)
+    m = re.search(r'^TeamIdentifier=(.+)$', r.stderr or '', re.MULTILINE)
     team = m.group(1).strip() if m else ''
     return '' if team == 'not set' else team
 

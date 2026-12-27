@@ -12,6 +12,7 @@ from calibre.utils.resources import get_path as P
 from polyglot.builtins import as_bytes
 
 if TYPE_CHECKING:
+    import unittest
     from optparse import Values
 
     from lxml.etree import _Element
@@ -328,3 +329,172 @@ class RTFInput(InputFormatPlugin):
                         p.text = (p.text or '') + img.tail
                     else:
                         p[idx - 1].tail = (p[idx - 1].tail or '') + img.tail
+
+
+def find_tests() -> unittest.TestSuite:
+    import unittest
+    from optparse import Values
+
+    from calibre import CurrentDir
+    from calibre.ptempfile import TemporaryDirectory
+    from calibre.utils.xml_parse import safe_xml_fromstring
+
+    def rtf(code_page: str, body: str, fonts: str = '{\\f0\\fnil Font;}', deff: int = 0) -> str:
+        cpg = f'\\ansicpg{code_page}' if code_page else ''
+        return '{\\rtf1\\ansi' + cpg + f'\\deff{deff}{{\\fonttbl' + fonts + '}\n\\pard ' + body + '\\par\n}\n'
+
+    def hex_escapes(text: str, codec: str) -> str:
+        # As written by WordPad: bytes above 0x7f as hex escapes, the others as
+        # plain text
+        ans = []
+        for b in text.encode(codec):
+            c = chr(b)
+            ans.append(f"\\'{b:02x}" if b > 0x7F else ('\\' + c if c in '\\{}' else c))
+        return ''.join(ans)
+
+    def unicode_escapes(text: str, codec: str) -> str:
+        # As written by Word: \uN followed by the bytes of the character in the
+        # code page, for readers that do not understand \uN
+        ans = []
+        for c in text:
+            if ord(c) < 0x80:
+                ans.append(c)
+            else:
+                fallback = c.encode(codec)
+                ans.append(f'\\uc{len(fallback)}\\u{ord(c)}' + ''.join(f"\\'{b:02x}" for b in fallback))
+        return ''.join(ans)
+
+    def convert_xml(rtf: str | bytes, input_encoding: str | None = None) -> bytes:
+        with TemporaryDirectory() as tdir, CurrentDir(tdir):
+            with open('input.rtf', 'wb') as f:
+                f.write(rtf if isinstance(rtf, bytes) else rtf.encode('ascii'))
+            plugin = RTFInput(None)
+            plugin.opts = Values({'input_encoding': input_encoding, 'debug_pipeline': None})
+            return plugin.generate_xml('input.rtf')
+
+    def convert(rtf: str | bytes, input_encoding: str | None = None) -> str:
+        root = safe_xml_fromstring(convert_xml(rtf, input_encoding))
+        return ''.join(root.xpath('//*[local-name()="para"]//text()')).strip()
+
+    class RTFInputTest(unittest.TestCase):
+        def test_code_pages_without_table(self) -> None:
+            for code_page, codec, text in (
+                ('932', 'cp932', '日本語の文章'),
+                ('936', 'gbk', '简体中文'),
+                ('949', 'cp949', '한국어 문장'),
+                ('874', 'cp874', 'ภาษาไทย'),
+                ('1258', 'cp1258', 'Xin chào'),
+            ):
+                self.assertEqual(convert(rtf(code_page, 'Hello ' + unicode_escapes(text, codec))), 'Hello ' + text, code_page)
+                self.assertEqual(convert(rtf(code_page, 'Hello')), 'Hello', code_page)
+
+        def test_double_byte_hex_escapes(self) -> None:
+            # trail bytes below 0x80 are written as plain text, including \ { }
+            for code_page, codec, text in (
+                ('932', 'cp932', 'こんにちは、表示ソフトのアイコン'),
+                ('936', 'gbk', '你好，世界'),
+                ('949', 'cp949', '안녕하세요 똠방각하'),
+                ('950', 'cp950', '許功蓋你好，世界'),
+            ):
+                self.assertEqual(convert(rtf(code_page, 'Hello ' + hex_escapes(text, codec) + ' end')), f'Hello {text} end', code_page)
+            # a lead byte without a trail byte
+            self.assertEqual(convert(rtf('932', "a\\'82 b")), 'a' + chr(0xFFFD) + ' b')
+
+        def test_multibyte_control_bytes(self) -> None:
+            # bytes that are not lead bytes are converted with the character map,
+            # which leaves out control characters
+            self.assertEqual(convert(rtf('932', "x\\'00y a\\'0bb \\'80")), 'xy ab')
+
+        def test_utf8_code_page(self) -> None:
+            self.assertEqual(convert(rtf('65001', "caf\\'c3\\'a9 \\'e2\\'82\\'ac")), 'café €')
+            self.assertEqual(convert(rtf('65001', "a\\'c3x")), 'a' + chr(0xFFFD) + 'x')
+
+        def test_font_charset(self) -> None:
+            fonts = (
+                '{\\f0\\fnil\\fcharset128 Mincho;}{\\f1\\fswiss\\fcharset0 Arial;}{\\f2\\fnil\\fcharset204 Cyr;}'
+                '{\\f3\\fnil\\fcharset134 Song;}{\\f4\\fnil\\fcharset2 Webdings;}'
+            )
+            latin = "{\\f1 caf\\'e9t\\'e9}"
+
+            def all_hex(text: str, codec: str) -> str:
+                # As written by Word: all bytes of multibyte characters as hex escapes
+                return ''.join(f"\\'{b:02x}" if c > '\x7f' else c for c in text for b in c.encode(codec))
+
+            japanese = '{\\f0 ' + all_hex('日本語', 'cp932') + '}'
+            chinese = '{\\f3 ' + all_hex('你好', 'gbk') + '}'
+            # the text of a Latin font in a document with a multibyte code page
+            self.assertEqual(convert(rtf('932', f'x{latin}y {japanese}', fonts)), 'xcafétéy 日本語')
+            # Word writes double byte characters in runs of a Latin font, with
+            # the trail bytes as hex escapes
+            self.assertEqual(convert(rtf('932', '{\\f1 ' + all_hex('表示', 'cp932') + '}', fonts)), '表示')
+            self.assertEqual(convert(rtf('932', "{\\f4 x\\'e0abc}", fonts)), 'xàabc')
+            # the text of multibyte fonts in a document with a single byte code page
+            self.assertEqual(convert(rtf('1252', f'{latin} {japanese} {chinese}', fonts)), 'cafété 日本語 你好')
+            # text in the default font
+            self.assertEqual(convert(rtf('1252', all_hex('日本語', 'cp932') + f' {latin}', fonts, deff=0)), '日本語 cafété')
+            # single byte characters in a multibyte font in a document with a
+            # single byte code page are converted as before
+            self.assertEqual(convert(rtf('1252', "caf\\'e9 na\\'efve", fonts, deff=0)), 'café naïve')
+            # single byte fonts in documents with a single byte code page are
+            # converted with the code page of the document, as before
+            self.assertEqual(convert(rtf('1252', "{\\f2 \\'e9}", fonts)), 'é')
+            # UTF-8 documents with Latin fonts
+            self.assertEqual(convert(rtf('65001', "caf\\'c3\\'a9 \\'e2\\'82\\'ac", '{\\f0\\fswiss\\fcharset0 Helvetica;}')), 'café €')
+            # fonts with the same name and different code pages
+            same_name = '{\\f0\\froman\\fcharset0 Times;}{\\f1\\froman\\fcharset128 Times;}'
+            self.assertEqual(convert(rtf('1252', "{\\f0 caf\\'e9} {\\f1 I\\'81\\'66ll}", same_name)), 'café I’ll')
+            root = safe_xml_fromstring(convert_xml(rtf('1252', "{\\f1 I\\'81\\'66ll}", same_name)))
+            self.assertEqual({x.get('font-style') for x in root.xpath('//*[@font-style]')}, {'Times'})
+
+        def test_code_page_extras(self) -> None:
+            self.assertEqual(convert(rtf('936', "a\\'80b")), 'a€b')
+            self.assertEqual(convert(rtf('10001', hex_escapes('日本語', 'cp932'))), '日本語')
+
+        def test_input_encoding(self) -> None:
+            self.assertEqual(convert(rtf('', hex_escapes('日本語', 'cp932')), input_encoding='shift_jis'), '日本語')
+
+        def test_raw_8bit_text(self) -> None:
+            # bytes above 0x7f that are not written as hex escapes are decoded
+            # with the code page of the document
+            self.assertEqual(convert(rtf('1251', 'Привет, мир').encode('cp1251')), 'Привет, мир')
+            self.assertEqual(convert(rtf('1252', 'café naïve').encode('cp1252')), 'café naïve')
+            # except runs of bytes that are valid UTF-8
+            self.assertEqual(convert(rtf('1252', 'café €').encode('utf-8')), 'café €')
+            self.assertEqual(convert(rtf('1252', 'a \ufffd b').encode('utf-8')), 'a \ufffd b')
+            self.assertEqual(convert(rtf('1252', 'café € x').encode('utf-8').replace(b'x', b'\xff')), 'café € ÿ')
+            self.assertEqual(convert(rtf('1252', 'é x').encode('cp1252').replace(b'x', '€'.encode('utf-8'))), 'é €')
+            # characters of multibyte code pages whose second byte is a
+            # backslash or a brace
+            for text, code_page, codec in (('ソース 表示 日本語', '932', 'cp932'), ('中文 testing', '936', 'gbk')):
+                self.assertEqual(convert(rtf(code_page, text).encode(codec)), text)
+            self.assertEqual(convert(rtf('', 'ソース').encode('cp932'), input_encoding='shift_jis'), 'ソース')
+            # binary data is not changed
+            from calibre.ebooks.rtf2xml.line_endings import escape_raw_bytes
+
+            self.assertEqual(escape_raw_bytes(b'\\bin3 \xe9\\\xff\xe9', frozenset()), b"\\bin3 \xe9\\\xff\\'e9")
+            self.assertEqual(escape_raw_bytes(b'\\\\bin3 \xe9', frozenset()), b"\\\\bin3 \\'e9")
+
+        def test_footnotes_without_pard(self) -> None:
+            # the text of a footnote that does not start with \pard must stay in
+            # the footnote and not move the text that follows it
+            body = 'Alpha{\\up6 \\chftn}{\\footnote Note A.}after one.\\par\n\\pard Beta{\\up6 \\chftn}{\\footnote Note B.}after two.'
+            root = safe_xml_fromstring(convert_xml(rtf('1252', body)))
+            outside_notes = 'not(ancestor::*[local-name()="footnote"])'
+            paras = root.xpath(f'//*[local-name()="para"][{outside_notes}]')
+            self.assertEqual([''.join(p.xpath(f'.//text()[{outside_notes}]')) for p in paras], ['Alpha1after one.', 'Beta2after two.'])
+            self.assertEqual([''.join(n.itertext()) for n in root.xpath('//*[local-name()="footnote"]')], ['Note A.', 'Note B.'])
+
+        def test_unbalanced_braces(self) -> None:
+            from calibre.ebooks.rtf2xml.ParseRtf import InvalidRtfException
+
+            for body in ('a}} b\\u8364 ? c', 'a}} \\uc1 b', 'a}} {b}'):
+                with self.assertRaises(InvalidRtfException, msg=body):
+                    convert('{\\rtf1\\ansi ' + body + '}')
+
+    return unittest.defaultTestLoader.loadTestsFromTestCase(RTFInputTest)
+
+
+if __name__ == '__main__':
+    from calibre.utils.run_tests import run_tests
+
+    run_tests(find_tests)

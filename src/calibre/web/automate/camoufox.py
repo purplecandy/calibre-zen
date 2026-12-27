@@ -7,8 +7,8 @@ An asyncio based API for driving the Camoufox browser.
 Camoufox is a fork of Firefox that hides the fact that it is being automated and
 allows the fingerprint it presents to web pages (the values reported by
 ``navigator``, ``screen``, the list of installed fonts, WebGL, etc.) to be
-spoofed. The browser binary is downloaded on demand by
-:mod:`calibre.web.automate.download_deps`.
+spoofed. The browser binary is downloaded on demand by the live version of
+:mod:`calibre.web.automate.download_deps`, see its ``live_module()``.
 
 The browser is driven using the Juggler protocol, which is the protocol
 Playwright uses to drive Firefox. Messages are NUL delimited JSON objects
@@ -55,19 +55,17 @@ from calibre.constants import cache_dir, ismacos, iswindows, sanitize_env_vars_i
 from calibre.utils.filenames import make_long_path_useable
 from calibre.utils.safe_atexit import remove_folder_atexit
 from calibre.web.automate.camoufox_fonts import ESSENTIAL_FONTS, FALLBACK_REPORTABLE_FONTS
-from calibre.web.automate.download_deps import (
-    Install,
-    VersionLock,
-    browserforge_data,
-    camoufox_font_lists,
-    camoufox_resource_dir,
-    debug,
-    lock_camoufox_install,
-    use_camoufox,
-)
+from calibre.web.automate.download_deps import live_module
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Collection, Iterable, Mapping, Sequence
+
+    from calibre.web.automate.download_deps import Install, VersionLock
+
+
+def debug(*a: object) -> None:
+    print(*a, file=sys.stderr, flush=True)
+
 
 DEFAULT_TIMEOUT = 60.0  # seconds, for individual protocol commands
 # The browser answers an input event only once the page has actually seen it,
@@ -85,6 +83,13 @@ INPUT_TIMEOUT = 20.0  # seconds, for a single input event
 INPUT_DIAGNOSTIC_TIMEOUT = INPUT_TIMEOUT  # seconds, for each question asked of a browser that stopped accepting input
 LAUNCH_TIMEOUT = 180.0  # seconds, the first launch has to create a fresh profile
 CLOSE_TIMEOUT = 20.0  # seconds to wait for the browser to exit before killing it
+# Browser.newPage has been seen, on Windows, to never be answered at all, and
+# the tab it creates to never become ready, while asking again gets a new tab
+# as usual, see Browser.new_page(). Each normally takes well under a second, so
+# this is a long wait for either, but a short one compared to the time the
+# caller is willing to wait in all. Neither is given up on by then, since on a
+# slow machine it may just be slow, another tab is asked for alongside it.
+NEW_PAGE_ATTEMPT_TIMEOUT = 15.0  # seconds
 PROFILE_REMOVE_TIMEOUT = 30.0  # seconds to keep trying to delete the profile directory, see remove_profile_dir()
 MAX_TRACKED_REQUESTS = 2048  # per page, bounds the memory used to map URLs to network requests
 # A wait that the page itself times out needs the reply to arrive after its own
@@ -484,7 +489,7 @@ def reportable_font_families(resource_dir: str, version: str, target_os: str) ->
         return ans, True
     definitive = True
     try:
-        reportable = frozenset(camoufox_font_lists(version)[OS_ABBREV[target_os]])
+        reportable = frozenset(live_module().camoufox_font_lists(version)[OS_ABBREV[target_os]])
     except Exception as e:
         debug(f'Failed to get the list of fonts camoufox {version} reports for {target_os}, using the fallback list instead, with error: {e}')
         reportable, definitive = frozenset(FALLBACK_REPORTABLE_FONTS[target_os]), False
@@ -587,7 +592,7 @@ def fontconfig_path(resource_dir: str, version: str, target_os: str) -> str:
 def generate_fingerprint(target_os: str, window: tuple[int, int] | None = None) -> dict[str, Any]:
     """Generate a random, internally consistent, fingerprint for target_os using
     browserforge and return it as a camoufox config."""
-    browserforge_data()  # ensure the data files are present and up to date first
+    live_module().browserforge_data()  # ensure the data files are present and up to date first
     from browserforge.fingerprints import FingerprintGenerator
 
     fingerprint = FingerprintGenerator(browser='firefox', os=(target_os,)).generate()
@@ -1357,10 +1362,24 @@ class Connection:
         self.transport.send(message)
         return self.message_id
 
-    async def send(self, method: str, params: Mapping[str, Any] | None = None, session_id: str = '', timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
+    def request(self, method: str, params: Mapping[str, Any] | None = None, session_id: str = '') -> tuple[int, asyncio.Future[dict[str, Any]]]:
+        """Send a command, returning its id and a future for the message that
+        answers it, which stays registered until that message arrives."""
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         message_id = self.send_nowait(method, params, session_id)
         self.replies[message_id] = future
+        return message_id, future
+
+    @staticmethod
+    def result_of(method: str, message: Mapping[str, Any]) -> dict[str, Any]:
+        """The result carried by the message that answers method, raising the error it carries instead, if any."""
+        if (error := message.get('error')) is not None:
+            raise ProtocolError(method, error.get('message') or 'Unknown error', error.get('data') or '')
+        # A method with no return value produces a message with no result at all
+        return message.get('result') or {}
+
+    async def send(self, method: str, params: Mapping[str, Any] | None = None, session_id: str = '', timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
+        message_id, future = self.request(method, params, session_id)
         try:
             async with asyncio.timeout(timeout):
                 message = await future
@@ -1370,10 +1389,7 @@ class Connection:
             # Also when the wait is cancelled, so that a reply nobody wants any
             # more is not waited for indefinitely
             self.replies.pop(message_id, None)
-        if (error := message.get('error')) is not None:
-            raise ProtocolError(method, error.get('message') or 'Unknown error', error.get('data') or '')
-        # A method with no return value produces a message with no result at all
-        return message.get('result') or {}
+        return self.result_of(method, message)
 
     def close(self) -> None:
         if self.transport is not None:
@@ -1508,6 +1524,14 @@ FOCUSED_IS_EDITABLE_JS = '''() => {
     const kind = (node.type || 'text').toLowerCase();
     const uneditable = ['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'];
     return !node.disabled && !node.readOnly && !uneditable.includes(kind);
+}'''
+
+# Whether everything a form field holds is selected, so that deleting the
+# selection empties it, see Element.fill(). Only a text field reports where its
+# selection lies precisely enough to tell, so anything else is taken on trust.
+SELECTS_ALL_JS = '''(node) => {
+    if (typeof node.value !== 'string' || typeof node.selectionStart !== 'number') return true;
+    return node.selectionStart === 0 && node.selectionEnd === node.value.length;
 }'''
 
 # Scripts run behind Xray wrappers, which forbid reading the contents of a typed
@@ -2074,6 +2098,41 @@ MODIFIER_KEY_NAMES = ('Shift', 'Control', 'Alt', 'Meta')
 # depends on the machine the browser actually runs on, not on the operating
 # system its fingerprint claims, since the key handling is the real one.
 SELECT_ALL_CHORD = 'meta+a' if ismacos else 'control+a'
+# How many times select all is pressed before replacing text gives up
+SELECT_ALL_ATTEMPTS = 3
+# How many times replacing text types it out when a key came out repeated
+FILL_ATTEMPTS = 3
+
+
+def collapse_repeats(text: str) -> str:
+    """text with every run of the same character reduced to a single one."""
+    return re.sub(r'(.)\1+', r'\1', text, flags=re.DOTALL)
+
+
+def has_repeated_keys(typed: str, value: str, corrections: Collection[int] = ()) -> bool:
+    """Whether value is typed with some of its keys pressed a different number
+    of times, the way a key the browser auto repeated comes out, see
+    :meth:`Element.fill`.
+
+    :param corrections: the offsets into typed at which a mistake was taken
+        back out with backspace, see :func:`corrected_offsets`. A backspace
+        repeated there deletes characters in front of the offset as well, and
+        one with its press dropped leaves the wrong character behind.
+    """
+    if value == typed:
+        return False
+    if collapse_repeats(value) == collapse_repeats(typed):
+        return True
+    extra = len(value) - len(typed)
+    for offset in corrections:
+        if extra == 1:
+            if value[:offset] == typed[:offset] and value[offset + 1 :] == typed[offset:]:
+                return True
+        elif -offset <= extra < 0:
+            if value == typed[: offset + extra] + typed[offset:]:
+                return True
+    return False
+
 
 DEFAULT_TYPING_WPM = 55.0  # words per minute, a moderately quick typist who is not a professional one
 CHARS_PER_WORD = 5.0  # the conventional definition of a word when measuring typing speed
@@ -2314,6 +2373,21 @@ def human_typing_plan(text: str, *, wpm: float = DEFAULT_TYPING_WPM, mistakes: f
     return ans
 
 
+def corrected_offsets(plan: Sequence[Keystroke]) -> tuple[int, ...]:
+    """The offsets into the text typed by plan at which a mistake was taken
+    back out with backspace and the right character typed instead."""
+    ans: list[int] = []
+    typed: list[str] = []
+    for keystroke in plan:
+        if keystroke.key == 'Backspace':
+            if typed:
+                typed.pop()
+            ans.append(sum(map(len, typed)))
+        else:
+            typed.append(keystroke.text)
+    return tuple(ans)
+
+
 async def sleep_until(when: float) -> None:
     """Wait until the monotonic clock reaches when, or return at once if it already has."""
     if (delay := when - time.monotonic()) > 0:
@@ -2486,7 +2560,9 @@ class Keyboard:
             raise Error('The page has no editable element focused, so text cannot be inserted into it')
         await self.commit_text(text)
 
-    async def type(self, text: str, *, wpm: float | None = None, delay: float | None = None, human: bool | None = None, mistakes: float | None = None) -> None:
+    async def type(
+        self, text: str, *, wpm: float | None = None, delay: float | None = None, human: bool | None = None, mistakes: float | None = None
+    ) -> list[Keystroke]:
         """Type text into whatever the page has focused.
 
         Every character a US keyboard can produce is typed as a real key press,
@@ -2507,10 +2583,11 @@ class Keyboard:
         :param mistakes: the chance, per character, of pressing a neighbouring
             key and correcting it with backspace. The default, None, means the
             browser's, see :class:`Browser`.
+        :return: the keystrokes that were typed
         """
         self.page.check_accepts_input()
         if not text:
-            return
+            return []
         if human is None:
             human = delay is None
         if human:
@@ -2559,6 +2636,7 @@ class Keyboard:
         if shifted:
             await asyncio.sleep(MOTION_RNG.uniform(*SHIFT_TRAIL))
             await self.up('Shift')
+        return plan
 
 
 # }}}
@@ -2777,7 +2855,10 @@ class Element:
         accelerator and deleted rather than being assigned from JavaScript, so
         that a page which watches for key and input events, as anything built
         on a JavaScript framework does, sees what it is expecting. Pass an empty
-        string to only clear it.
+        string to only clear it. Raises :class:`Error` if what is in a text
+        field cannot be selected, rather than typing in front of it. A key that
+        comes out repeated, or with a repeat missing, is noticed and the text
+        typed again.
         """
         self.page.check_accepts_input()
         if click:
@@ -2785,9 +2866,41 @@ class Element:
         else:
             await self.focus()
         keyboard = self.page.keyboard
-        await keyboard.press(SELECT_ALL_CHORD)
+        for attempt in range(FILL_ATTEMPTS):
+            await self.clear()
+            plan = await keyboard.type(text, wpm=wpm, delay=delay, human=human, mistakes=mistakes)
+            # A key the browser auto repeats, or one it drops a repeat of,
+            # which has been seen to happen on a heavily loaded Windows
+            # machine, leaves a character in the field more or fewer times than
+            # it was typed, or, for the backspace that corrects a mistake,
+            # deletes too much or too little, so check and type it all again,
+            # as a hand would. Anything else that is different is taken to be
+            # the page's doing, a field that formats what is typed into it,
+            # say, and left alone.
+            if not has_repeated_keys(text, value := await self.value(), corrected_offsets(plan)):
+                break
+            debug(f'Typing {text!r} into {self!r} produced {value!r} on attempt {attempt + 1}')
+        else:
+            raise Error(f'Typing {text!r} into {self!r} {FILL_ATTEMPTS} times produced {value!r} with keys repeated every time')
+
+    async def clear(self) -> None:
+        """Select everything in this element, which must already be focused, and delete it.
+
+        Raises :class:`Error` if what is in a text field cannot be selected.
+        """
+        keyboard = self.page.keyboard
+        # A modifier the browser lets go of early, which has been seen to
+        # happen on a heavily loaded machine, turns the chord into a plain key
+        # that is typed rather than selecting anything, so check that
+        # everything was selected and try again, as a hand would, if it was not
+        for attempt in range(SELECT_ALL_ATTEMPTS):
+            await keyboard.press(SELECT_ALL_CHORD)
+            if await self.call(SELECTS_ALL_JS):
+                break
+            debug(f'Pressing {SELECT_ALL_CHORD} did not select everything in {self!r} on attempt {attempt + 1}')
+        else:
+            raise Error(f'Pressing {SELECT_ALL_CHORD} {SELECT_ALL_ATTEMPTS} times did not select everything in {self!r}, so its contents cannot be replaced')
         await keyboard.press('Backspace')
-        await keyboard.type(text, wpm=wpm, delay=delay, human=human, mistakes=mistakes)
 
     async def dispose(self) -> None:
         if self.disposed:
@@ -2810,6 +2923,9 @@ class Page:
         self.main_frame = ''
         self.url = 'about:blank'
         self.closed = False
+        # Set when the browser reports that the tab is gone, which happens
+        # some time after it acknowledges the request to close it
+        self.gone = asyncio.Event()
         self.events = EventWaiter()
         self.ready = asyncio.Event()
         # frame id -> id of the execution context for the main JavaScript world
@@ -2896,6 +3012,7 @@ class Page:
 
     def detached(self) -> None:
         self.closed = True
+        self.gone.set()
         self.events.abort(BrowserClosedError('The page was closed'))
         self.ready.set()
 
@@ -3526,6 +3643,15 @@ class Page:
             await self.send('Page.close', {'runBeforeUnload': False}, timeout=CLOSE_TIMEOUT)
         except Error, ProtocolError:
             pass
+        else:
+            # The browser acknowledges the request before it closes the tab,
+            # so wait for it to be gone. A tab opened while another is still
+            # being closed can then never be caught up in the closing, which
+            # has been seen to leave Browser.newPage hanging on Windows.
+            try:
+                await wait_for(asyncio.ensure_future(self.gone.wait()), CLOSE_TIMEOUT, 'the tab to close')
+            except TimeoutExceeded as err:
+                debug(f'Closing a camoufox tab: {err}')
         self.detached()
 
 
@@ -3620,6 +3746,11 @@ class Browser:
         self.pages: dict[str, Page] = {}
         self.pending_pages: dict[str, asyncio.Future[Page]] = {}
         self.new_pages: list[Page] = []
+        # Tabs asked for by a Browser.newPage that was given up on, which the
+        # browser created after all, and which are closed when they attach,
+        # see new_page()
+        self.abandoned_targets: set[str] = set()
+        self.closing_abandoned: set[asyncio.Task[None]] = set()
         # Held for the whole of a mouse gesture, and by which task, see Mouse.gesture()
         self.mouse_lock = asyncio.Lock()
         self.mouse_lock_holder: asyncio.Task[Any] | None = None
@@ -3676,15 +3807,18 @@ class Browser:
         if self.process is not None:
             raise Error('This browser has already been launched')
         loop = asyncio.get_running_loop()
+        # Loading it can mean reading it from the cache of live modules
+        deps = await loop.run_in_executor(None, live_module)
+        install: Install
         if (given_install := self.install) is None:
-            install, self.install_lock = await loop.run_in_executor(None, lambda: use_camoufox(allow_prerelease=self.allow_prerelease))
+            install, self.install_lock = await loop.run_in_executor(None, lambda: deps.use_camoufox(allow_prerelease=self.allow_prerelease))
         else:
             install = given_install
-            self.install_lock = await loop.run_in_executor(None, lambda: lock_camoufox_install(given_install))
+            self.install_lock = await loop.run_in_executor(None, lambda: deps.lock_camoufox_install(given_install))
         try:
             binary, self.version = install.path, install.version
             self.binary = binary
-            resource_dir = camoufox_resource_dir(binary)
+            resource_dir: str = deps.camoufox_resource_dir(binary)
             self.config = await loop.run_in_executor(
                 None,
                 lambda: generate_config(
@@ -3735,7 +3869,10 @@ class Browser:
                 page = Page(self, params['sessionId'], info['targetId'], info.get('openerId') or '')
                 self.pages[info['targetId']] = page
                 self.connection.event_handlers[page.session_id] = page.handle_event
-                if (future := self.pending_pages.pop(info['targetId'], None)) is not None and not future.done():
+                if info['targetId'] in self.abandoned_targets:
+                    self.abandoned_targets.discard(info['targetId'])
+                    self.close_abandoned(page)
+                elif (future := self.pending_pages.pop(info['targetId'], None)) is not None and not future.done():
                     future.set_result(page)
                 else:
                     self.new_pages.append(page)
@@ -3777,19 +3914,124 @@ class Browser:
         automated browser away, so tabs are addressed by their handle rather
         than by being focused.
         """
-        result = await self.connection.send('Browser.newPage', {'browserContextId': self.browser_context_id}, timeout=timeout)
-        target_id = result['targetId']
+        deadline = time.monotonic() + timeout
+        method = 'Browser.newPage'
+        # Browser.newPage has been seen, on Windows, to never be answered, and
+        # the tab it creates to never become ready, while asking for another
+        # works. But on a slow machine either can also simply take longer than
+        # NEW_PAGE_ATTEMPT_TIMEOUT, and anything else asked for is just as
+        # slow, so nothing is given up on before the deadline. Instead another
+        # tab is asked for alongside the ones still pending, and whichever is
+        # ready first is used, the rest being closed. Only one tab is asked for
+        # per NEW_PAGE_ATTEMPT_TIMEOUT, so that a browser that is merely slow is
+        # not flooded with requests, which only makes it slower still.
+        requests: set[asyncio.Future[dict[str, Any]]] = set()
+        candidates: set[asyncio.Task[Page]] = set()
+        ready: list[Page] = []
+        attempt = 0
+        next_attempt = 0.0
+        err: TimeoutExceeded | None = None
+        try:
+            while not ready:
+                if (now := time.monotonic()) >= deadline:
+                    detail = str(err) if err else (f'{method} was not answered' if requests else '')
+                    raise TimeoutExceeded(f'The new tab was not ready within {timeout} seconds, after {attempt} attempts' + (f': {detail}' if detail else ''))
+                if now >= next_attempt or not (requests or candidates):
+                    if attempt:
+                        debug(f'No new tab is ready after {attempt} attempts, asking for another')
+                    attempt += 1
+                    next_attempt = now + NEW_PAGE_ATTEMPT_TIMEOUT
+                    requests.add(self.connection.request(method, {'browserContextId': self.browser_context_id})[1])
+                pending: set[asyncio.Future[Any]] = set(requests) | set(candidates)
+                done, _ = await asyncio.wait(pending, timeout=min(deadline, next_attempt) - now, return_when=asyncio.FIRST_COMPLETED)
+                failure: BaseException | None = None
+                for future in done:
+                    if future in requests:
+                        requests.discard(future)
+                        if (e := future.exception()) is not None:
+                            failure = e
+                            continue
+                        try:
+                            target_id = self.connection.result_of(method, future.result())['targetId']
+                        except ProtocolError as e:
+                            failure = e
+                            continue
+                        candidates.add(asyncio.ensure_future(self.new_page_candidate(target_id, deadline)))
+                    else:
+                        candidates.discard(future)
+                        if (e := future.exception()) is None:
+                            ready.append(future.result())
+                        elif isinstance(e, TimeoutExceeded):
+                            err = e
+                        else:
+                            failure = e
+                if failure is not None:
+                    raise failure
+            page = ready.pop(0)
+        finally:
+            # A request still unanswered can be answered later, so the tab it
+            # creates then is closed, rather than being left open for a popup
+            # of some other tab. Each candidate closes its tab when cancelled,
+            # as is any other that became ready but is not wanted.
+            for reply in requests:
+                reply.add_done_callback(self.abandon_new_page)
+            for task in candidates:
+                task.cancel()
+            if candidates:
+                await asyncio.gather(*candidates, return_exceptions=True)
+            for extra in ready:
+                self.abandon_target(extra.target_id)
+        if url:
+            await page.open(url, wait=wait, timeout=timeout)
+        return page
+
+    async def new_page_candidate(self, target_id: str, deadline: float) -> Page:
+        """The new tab target_id, ready for use by deadline, closed if it is not."""
+        try:
+            page = await self.attached_page(target_id, max(0.0, deadline - time.monotonic()))
+            await page.wait_until_ready(max(0.0, deadline - time.monotonic()))
+        except BaseException:
+            self.abandon_target(target_id)
+            raise
+        return page
+
+    async def attached_page(self, target_id: str, timeout: float) -> Page:
+        """The page for the tab target_id, once the browser has attached to it."""
         page = self.pages.get(target_id)
         if page is None:
             future: asyncio.Future[Page] = asyncio.get_running_loop().create_future()
             self.pending_pages[target_id] = future
-            page = await wait_for(future, timeout, 'the new tab to attach')
+            try:
+                page = await wait_for(future, timeout, 'the new tab to attach')
+            finally:
+                if self.pending_pages.get(target_id) is future:
+                    del self.pending_pages[target_id]
         if page in self.new_pages:
             self.new_pages.remove(page)
-        await page.wait_until_ready(timeout)
-        if url:
-            await page.open(url, wait=wait, timeout=timeout)
         return page
+
+    def abandon_new_page(self, reply: asyncio.Future[dict[str, Any]]) -> None:
+        """Close the tab created by a Browser.newPage nobody waits for any more."""
+        if reply.cancelled() or reply.exception() is not None:
+            return
+        if target_id := (reply.result().get('result') or {}).get('targetId'):
+            self.abandon_target(target_id)
+
+    def abandon_target(self, target_id: str) -> None:
+        """Close the tab target_id, now or once it attaches, since nobody wants it any more."""
+        if (page := self.pages.get(target_id)) is None:
+            # It is closed once it attaches, see handle_event()
+            self.abandoned_targets.add(target_id)
+        else:
+            self.close_abandoned(page)
+
+    def close_abandoned(self, page: Page) -> None:
+        if page in self.new_pages:
+            self.new_pages.remove(page)
+        debug(f'Closing the new tab {page.target_id}, which was given up on')
+        task = asyncio.ensure_future(page.close())
+        self.closing_abandoned.add(task)
+        task.add_done_callback(self.closing_abandoned.discard)
 
     async def popup_pages(self, opener: Page | None = None) -> tuple[Page, ...]:
         """Tabs the pages themselves opened, for example by a link with

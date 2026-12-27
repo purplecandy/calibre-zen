@@ -241,7 +241,8 @@ class TestMainWindow(ZenTestCase):
 
         self.assertEqual(tweaks[clicks.TWEAK], clicks.OURS)
         self.assertEqual(parse_python_tweaks(default_tweaks_raw())[clicks.TWEAK], clicks.OURS)
-        self.assertIn(f'# Default: {clicks.OURS}.', default_tweaks_raw())
+        self.assertIn(f'# Default: {clicks.OURS} for double clicks', default_tweaks_raw())
+        self.assertNotIn(f'# Default: {clicks.UPSTREAM}', default_tweaks_raw())
 
     def test_double_click_on_a_cover_still_reads(self):
         "The grid reads the same tweak; with our default a cover still opens the book."

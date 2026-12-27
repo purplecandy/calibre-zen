@@ -310,6 +310,10 @@ TOOLBAR_LABELS = False
 # the UI font; 1.5 is what the set itself recommends below 24.
 ICON_STROKE = 1.5
 
+# A button's icon, wherever nothing sets a size of its own. Qt 6.10 fell back to
+# this by itself; 6.12 scales a styled button's icon with its font instead.
+BUTTON_ICON_SIZE = 16
+
 # The chevrons that replace Qt's arrow triangles: the box they are drawn into,
 # not the glyph.
 INDICATOR_SIZE = 10

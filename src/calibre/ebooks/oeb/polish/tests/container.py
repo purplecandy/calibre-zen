@@ -3,22 +3,30 @@
 
 import os
 import pickle
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
+from lxml import etree
+
 from calibre import CurrentDir
 from calibre.ebooks.oeb.polish.container import OCF_NS, clone_container
 from calibre.ebooks.oeb.polish.container import get_container as _gc
-from calibre.ebooks.oeb.polish.replace import rationalize_folders, rename_files
-from calibre.ebooks.oeb.polish.split import merge, split
+from calibre.ebooks.oeb.polish.replace import rationalize_folders, remove_links_to, rename_files
+from calibre.ebooks.oeb.polish.split import do_split, merge, split, split_at_body_children
 from calibre.ebooks.oeb.polish.tests.base import BaseTest, get_simple_book, get_split_book
 from calibre.ptempfile import TemporaryDirectory, TemporaryFile
 from calibre.utils.filenames import nlinks_file
+from calibre.utils.logging import DevNull
 from calibre.utils.resources import get_path as P
 
 if TYPE_CHECKING:
+    from lxml.etree import _ElementTree
+
+    from calibre.ebooks.oeb.polish.check.base import BaseError
     from calibre.ebooks.oeb.polish.container import Container
+    from calibre.ebooks.oeb.polish.utils import FolderCaseMap
 
 
 def get_container(path: str, tdir: str | None = None) -> Container:
@@ -89,6 +97,12 @@ class ContainerTests(BaseTest):
         raw = c.serialize_item(c.opf_name).decode('utf-8')
         for x in files:
             self.assertNotIn(x, raw)
+        # Media overlay references to a removed SMIL file are removed
+        c.add_file('overlay.smil', b'<smil xmlns="http://www.w3.org/ns/SMIL"/>')
+        overlay_id = {v: k for k, v in c.manifest_id_map.items()}['overlay.smil']
+        c.opf_xpath('//opf:manifest/opf:item[@href="index_split_000.html"]')[0].set('media-overlay', overlay_id)
+        c.remove_item('overlay.smil')
+        self.assertEqual(c.opf_xpath('//opf:item/@media-overlay'), [])
 
     def run_external_tools(self, container: Container, vim: bool = False, epubcheck: bool = True) -> None:
         with TemporaryFile(suffix='.epub', dir=self.tdir) as f:
@@ -185,6 +199,50 @@ class ContainerTests(BaseTest):
         rename_files(c, {'index_split_000.html': 'Index_split_000.html'})
         self.check_links(c)
 
+        # Test renaming of images in srcset
+        c = new_container()
+        text = 'index_split_000.html'
+
+        def img_in(name: str) -> etree._Element:
+            root = c.parsed(name)
+            assert isinstance(root, etree._Element)
+            return root.xpath('//*[local-name()="img"]')[-1]
+
+        root = c.parsed(text)
+        assert isinstance(root, etree._Element)
+        body = root.xpath('//*[local-name()="body"]')[0]
+        img = body.makeelement(body.tag.replace('body', 'img'), src='cover.png', srcset='cover.png 1x,marked.png  2x , light_wood.png')
+        body.append(img)
+        c.dirty(text)
+        rename_files(c, {text: 'text/renamed.html', 'marked.png': 'images/large img.png', 'light_wood.png': 'wood.png'})
+        self.check_links(c)
+        img = img_in('text/renamed.html')
+        self.assertEqual(img.get('src'), '../cover.png')
+        self.assertEqual(img.get('srcset'), '../cover.png 1x, ../images/large%20img.png 2x, ../wood.png')
+        # Removing links to a file removes only its srcset candidate
+        remove_links_to(c, lambda name, href, frag: name == 'wood.png')
+        img = img_in('text/renamed.html')
+        self.assertEqual(img.get('srcset'), '../cover.png 1x, ../images/large%20img.png 2x')
+
+        # Test renaming of files referenced by media overlays
+        c = new_container()
+        text = 'index_split_000.html'
+        c.add_file(
+            'overlay.smil',
+            (
+                '<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0"><body>'
+                f'<seq epub:textref="{text}"><par><text src="{text}#p1"/>'
+                '<audio src="sound.mp3" clipBegin="0:00:01.000" clipEnd="0:00:02.500"/></par></seq></body></smil>'
+            ).encode(),
+            media_type='application/smil+xml',
+        )
+        c.add_file('sound.mp3', b'not really audio', media_type='audio/mpeg')
+        rename_files(c, {text: 'text/renamed.html', 'sound.mp3': 'audio/renamed.mp3'})
+        self.check_links(c)
+        raw = c.serialize_item('overlay.smil').decode()
+        for x in ('epub:textref="text/renamed.html"', 'src="text/renamed.html#p1"', 'src="audio/renamed.mp3" clipBegin="0:00:01.000" clipEnd="0:00:02.500"'):
+            self.assertIn(x, raw)
+
         # self.run_external_tools(c, vim=True)
 
     def test_file_add(self) -> None:
@@ -205,8 +263,38 @@ class ContainerTests(BaseTest):
         self.assertEqual(c.make_name_unique(name), 'added-1.css')
         c.add_file('added-1.css', b'xxx')
         self.assertEqual(c.make_name_unique(name.upper()), 'added-2.css'.upper())
+        # A file written to disk but not yet in the book is not overwritten
+        with c.open('demo.css', 'wb') as f:
+            f.write(b'p {}')
+        item = c.generate_item('demo.css')
+        self.assertEqual(item.get('href'), 'demo-1.css')
+        self.assertEqual(c.raw_data('demo.css', decode=False), b'p {}')
+        c.remove_item('demo-1.css')
+        os.remove(c.name_to_abspath('demo.css'))
+        # Added properties are saved on commit, use a copy of the book as
+        # commit() writes to it
+        book_copy = os.path.join(self.tdir, 'add_properties.epub')
+        shutil.copyfile(book, book_copy)
+        c = get_container(book_copy)
+        c.commit()
+        self.assertTrue(c.add_properties('index_split_000.html', 'svg'))
+        c.commit()
+        self.assertIn(b'properties="svg"', c.raw_data(c.opf_name, decode=False))
+        # Removing an item only from the spine is saved on commit
+        c.remove_from_spine([(name, name == 'index_split_001.html') for name, linear in c.spine_names], remove_if_no_longer_in_spine=False)
+        c.commit()
+        c = get_container(book_copy)
+        self.assertNotIn('index_split_001.html', {name for name, linear in c.spine_names})
+        self.assertTrue(c.has_name('index_split_001.html'))
 
         self.check_links(c)
+
+        # Test that the inline ToC does not collide with an existing file
+        # differing only in case
+        from calibre.ebooks.oeb.polish.toc import create_inline_toc
+
+        c.add_file('TOC.xhtml', b'<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p></body></html>')
+        self.assertEqual(create_inline_toc(c), 'toc1.xhtml')
 
     def test_actual_case(self) -> None:
         "Test getting the actual case for files from names on case insensitive filesystems"
@@ -218,13 +306,61 @@ class ContainerTests(BaseTest):
         c.add_file(name, b'xxx')
         self.assertTrue(c.exists(name))
         variations = (name, name.upper(), name.replace('f1', 'F1'), name.replace('f2', 'F2'))
+        self.assertEqual(name, actual_case_for_name(c, name, {}))
         if c.exists(name.upper()):
+            folder_case_map: FolderCaseMap = {}
             for n in variations:
                 self.assertEqual(name, actual_case_for_name(c, n))
+                self.assertEqual(name, actual_case_for_name(c, n, folder_case_map))
         else:
+            folder_case_map = {}
             for n in variations:
                 self.assertEqual(name, corrected_case_for_name(c, n))
+                self.assertEqual(name, corrected_case_for_name(c, n, folder_case_map))
             self.assertIsNone(corrected_case_for_name(c, name + '/xx'))
+            self.assertIsNone(corrected_case_for_name(c, name + '/xx', folder_case_map))
+            self.assertIsNone(corrected_case_for_name(c, name.upper() + '/xx', folder_case_map))
+            self.assertIsNone(corrected_case_for_name(c, 'f1/F2/missing.html', folder_case_map))
+
+    def test_check_manifest_case_mismatch(self) -> None:
+        "Test that fixing a case mismatch in the manifest does not remove the file"
+        from calibre.ebooks.oeb.polish.check.links import CaseMismatch
+        from calibre.ebooks.oeb.polish.check.main import fix_errors
+        from calibre.ebooks.oeb.polish.check.main import run_checks as run_all_checks
+
+        def run_checks(c: Container) -> list[BaseError]:
+            # The stylesheet of the simple book has a font-family without a generic family
+            return run_all_checks(c, frozenset({'css:font-family-no-missing-generic-family-keyword'}))
+
+        c = get_container(get_simple_book())
+        # Audio referenced only from the media overlay of a spine item
+        c.add_file('audio.mp3', b'xxx')
+        c.add_file('overlay.smil', b'<smil xmlns="http://www.w3.org/ns/SMIL"><body><par><audio src="audio.mp3"/></par></body></smil>')
+        overlay_id = {v: k for k, v in c.manifest_id_map.items()}['overlay.smil']
+        # Cover image referenced only from <meta name="cover">
+        for img in c.parsed('titlepage.xhtml').xpath('//*[@*[local-name()="href" or local-name()="src"]="cover.png"]'):
+            img.getparent().remove(img)
+        c.dirty('titlepage.xhtml')
+        renames = {'index_split_001.html': 'INDEX_split_001.html', 'cover.png': 'Cover.png'}
+        for item in c.opf_xpath('//opf:manifest/opf:item[@href]'):
+            if (href := item.get('href')) in renames:
+                item.set('href', renames[href])
+                if href == 'index_split_001.html':
+                    item.set('media-overlay', overlay_id)
+        c.dirty(c.opf_name)
+        self.assertNotIn('cover.png', {x for n in c.mime_map if n.endswith(('html', 'xhtml')) for x, *_ in c.iterlinks(n)})
+        # A link with the wrong case still counts as a reference to the file
+        for img in c.parsed('index_split_000.html').xpath('//*[local-name()="img"][@src="marked.png"]'):
+            img.set('src', 'Marked.png')
+        c.dirty('index_split_000.html')
+        errors = run_checks(c)
+        self.assertEqual({type(e) for e in errors}, {CaseMismatch}, '\n'.join(f'{type(e).__name__}: {e.msg}' for e in errors))
+        self.assertEqual(len(errors), len(renames) + 1)
+        self.assertTrue(fix_errors(c, errors))
+        for name in (*renames, 'audio.mp3'):
+            self.assertTrue(c.has_name(name), f'{name} was removed from the book')
+        self.assertEqual(set(renames) - set(c.manifest_id_map.values()), set())
+        self.assertEqual(run_checks(c), [])
 
     def test_split_file(self) -> None:
         "Test splitting of files"
@@ -237,6 +373,100 @@ class ContainerTests(BaseTest):
         self.assertEqual(1, len(root.xpath('//*[@id="container"]')), 'Split point was not adjusted')
         self.assertEqual(0, len(troot.xpath('//*[@id="container"]')), 'Split point was not adjusted')
         self.check_links(c)
+
+        # percent encoded fragments
+        c = get_container(get_simple_book())
+        c.add_file('a.html', '<p><a href="#caf%C3%A9">next</a></p><h1 id="café">x</h1>'.encode())
+        c.add_file('b.html', b'<p><a href="a.html#caf%C3%A9">x</a></p>')
+        nname = split(c, 'a.html', '//*[local-name()="h1"]')
+        self.assertEqual(c.parsed('a.html').xpath('//*/@href'), [c.name_to_href(nname, 'a.html') + '#caf%C3%A9'])
+        self.assertEqual(c.parsed('b.html').xpath('//*/@href'), [c.name_to_href(nname, 'b.html') + '#caf%C3%A9'])
+
+    def test_split_at_body_children(self) -> None:
+        "Test that splitting at many points at once matches sequential splitting"
+        log = DevNull()
+
+        def tree_from(body: str) -> _ElementTree:
+            return etree.fromstring(
+                f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body class="b">{body}</body></html>'
+            ).getroottree()
+
+        def serialize(trees: list[_ElementTree]) -> list[bytes]:
+            return [etree.tostring(t) for t in trees]
+
+        def sequential(body: str, points: tuple[tuple[str, bool], ...]) -> list[bytes]:
+            trees = [tree_from(body)]
+            for pid, before in points:
+                for i in range(len(trees) - 1, -1, -1):
+                    elems = trees[i].getroot().xpath(f'//*[@id="{pid}"]')
+                    if elems:
+                        trees[i : i + 1] = do_split(elems[0], log, before=before)
+                        break
+            return serialize(trees)
+
+        def at_once(body: str, points: tuple[tuple[str, bool], ...]) -> list[bytes] | None:
+            tree = tree_from(body)
+            before_split = etree.tostring(tree)
+            root = tree.getroot()
+            split_points = [(root.xpath(f'//*[@id="{pid}"]')[0], before) for pid, before in points]
+            trees = split_at_body_children(tree, split_points, log)
+            self.assertEqual(before_split, etree.tostring(tree), 'Original tree was modified')
+            return None if trees is None else serialize(trees)
+
+        # Elements used as after split points have no tail text
+        flat = 'btext<h1 id="t">Title</h1>\n<p id="a">a<b>b</b></p> <!-- c -->tc<p id="q">q</p>tq<h2 id="h">H</h2>\n<p id="z">z</p>\n'
+        for body, points in (
+            (flat, (('h', True),)),
+            (flat, (('a', True), ('h', True))),
+            (flat, (('q', True), ('h', True))),
+            (flat, (('t', True), ('z', True))),
+            (flat, (('t', True), ('a', False), ('h', True))),
+            (flat, (('a', False), ('h', False))),
+            (flat, (('h', False), ('z', False))),
+            (flat, (('t', False), ('a', True), ('h', False), ('z', True))),
+            (flat, ()),
+            # Split point adjusted to a child of body
+            ('<p>x</p><div id="d"><h2 id="h">H</h2><p>y</p></div>\n<p id="p">p</p>', (('h', True), ('p', True))),
+            ('<div id="d"><h2 id="h">H</h2><p>y</p></div><p id="p">p</p>', (('d', True), ('h', True))),
+            # Redundant namespace declarations must be preserved
+            (
+                '<p id="a">a</p><p xmlns="http://www.w3.org/1999/xhtml" id="b">b<i xmlns:epub="http://www.idpf.org/2007/ops">i</i></p><p id="c">c</p>',
+                (('b', True), ('c', True)),
+            ),
+            # Comment at a split boundary, no body text
+            ('<p id="a">a</p><!-- c --><p id="b">b</p>', (('a', False), ('b', True))),
+        ):
+            expected = sequential(body, points)
+            self.assertEqual(expected, at_once(body, points), f'Mismatch for: {body} split at: {points}')
+
+        for body, points in (
+            # Not a child of body, even after adjustment
+            ('<div><p id="x">x</p><h2 id="h">H</h2><p>y</p></div>', (('h', True),)),
+            ('<div><h2 id="h">H</h2><p>y</p></div>', (('h', False),)),
+            # All content wrapped in a single <div>
+            ('<div><h2 id="a">A</h2><p>a</p><h2 id="b">B</h2><p>b</p></div>', (('a', True), ('b', True))),
+            # Split after with significant tail text
+            ('<p id="a">a</p>tail<p id="b">b</p>', (('a', False),)),
+            # Not in document order after adjustment
+            ('<p id="a">a</p><div id="d"><h2 id="h">H</h2></div>', (('d', False), ('h', True))),
+        ):
+            self.assertIsNone(at_once(body, points), f'Fast path wrongly used for: {body} split at: {points}')
+            self.assertGreater(len(sequential(body, points)), 1)
+
+    def test_split_on_page_breaks_duplicate_ids(self) -> None:
+        "Page breaks on elements with duplicate ids must split as they always did"
+        from calibre.ebooks.oeb.transforms.split import FlowSplitter, XPath
+
+        root = etree.fromstring(
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body>'
+            '<p id="b">intro</p><h2 id="a">A</h2><p>a</p><h2 id="b">B</h2><p>b</p></body></html>'
+        )
+        fs = FlowSplitter.__new__(FlowSplitter)
+        fs.log = DevNull()
+        fs.page_break_ids = ['a', 'b']
+        fs.page_breaks = [(XPath('//*[@id="a"]'), True), (XPath('//*[@id="b"]'), True)]
+        fs.split_on_page_breaks(root.getroottree())
+        self.assertEqual(['t\nintro', 't\nAaBb'], [''.join(t.getroot().itertext()) for t in fs.trees])
 
     def test_merge_file(self) -> None:
         "Test merging of files"
@@ -272,6 +502,15 @@ class ContainerTests(BaseTest):
         self.assertEqual(root.xpath('//*/@aria-labelledby'), ['x', 'x_1 y'])
         self.assertEqual(root.xpath('//*/@aria-describedby'), ['x_1'])
         self.assertEqual(root.xpath('//*/@for'), ['x_1'])
+
+        book = get_simple_book()
+        c = get_container(book)
+        three = 'three.html'
+        c.add_file(one, b'<p id="x">1</p>')
+        c.add_file(two, b'<p id="x">2</p>')
+        c.add_file(three, b'<p id="x">3</p>')
+        merge(c, 'text', (one, two, three), one)
+        self.assertEqual(c.parsed(one).xpath('//*[@id]/@id'), ['x', 'x_1', 'x_2'])
 
         book = get_simple_book()
         c = get_container(book)

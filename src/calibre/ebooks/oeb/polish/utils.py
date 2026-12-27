@@ -8,13 +8,13 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, TypedDict, overload
 
 from calibre import guess_type as _guess_type
-from calibre import replace_entities
+from calibre import prepare_string_for_xml, replace_entities
 from calibre.utils.icu import upper as icu_upper
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from css_parser.css import CSSStyleDeclaration, CSSStyleSheet
+    from kgcss import DeclarationBlock, Stylesheet
     from lxml.etree import _Element
 
     from calibre.ebooks.oeb.polish.container import Container
@@ -115,17 +115,15 @@ def adjust_mime_for_epub(filename: str = '', mime: str = '', opf_version: Sequen
     return mime
 
 
-def setup_css_parser_serialization(tab_width: int = 2) -> None:
-    import css_parser
-
-    prefs = css_parser.ser.prefs
-    prefs.indent = tab_width * ' '
-    prefs.indentClosingBrace = False
-    prefs.omitLastSemicolon = False
-    prefs.formatUnknownAtRules = False  # True breaks @supports rules
+#: Map of folder path to a map of lowercased file name to file name for the files in that folder
+type FolderCaseMap = dict[str, dict[str, str] | None]
 
 
-def actual_case_for_name(container: Container, name: str) -> str:
+def actual_case_for_name(container: Container, name: str, folder_case_map: FolderCaseMap | None = None) -> str:
+    """Return the name, as stored on the filesystem, of the existing file
+    referred to by name, which can differ from name in case on case
+    insensitive filesystems. See :func:`corrected_case_for_name` for
+    folder_case_map."""
     from calibre.utils.filenames import samefile
 
     if not container.exists(name):
@@ -137,21 +135,48 @@ def actual_case_for_name(container: Container, name: str) -> str:
         base = '/'.join(ans + [x])
         path = container.name_to_abspath(base)
         pdir = os.path.dirname(path)
-        candidates = {os.path.join(pdir, q) for q in os.listdir(pdir)}
-        if x in candidates:
-            correctx = x
+        # Try the file whose name differs only in case first, to avoid
+        # comparing against every file in the folder
+        folder_names = folder_names_by_case(pdir, folder_case_map)
+        if folder_names and (q := folder_names.get(x.lower())) is not None and samefile(os.path.join(pdir, q), path):
+            correctx = q
         else:
-            for q in candidates:
-                if samefile(q, path):
-                    correctx = os.path.basename(q)
-                    break
+            candidates = {os.path.join(pdir, q) for q in os.listdir(pdir)}
+            if x in candidates:
+                correctx = x
             else:
-                raise RuntimeError('Something bad happened')
+                for q in candidates:
+                    if samefile(q, path):
+                        correctx = os.path.basename(q)
+                        break
+                else:
+                    raise RuntimeError('Something bad happened')
         ans.append(correctx)
     return '/'.join(ans)
 
 
-def corrected_case_for_name(container: Container, name: str) -> str | None:
+def folder_names_by_case(folder: str, folder_case_map: FolderCaseMap | None = None) -> dict[str, str] | None:
+    """Return a map of lowercased file name to file name for the files in
+    folder, or None if folder cannot be listed. The result is cached in
+    folder_case_map, if specified."""
+    if folder_case_map is not None and folder in folder_case_map:
+        return folder_case_map[folder]
+    ans: dict[str, str] | None = {}
+    try:
+        for q in os.listdir(folder):
+            ans.setdefault(q.lower(), q)
+    except OSError:
+        ans = None
+    if folder_case_map is not None:
+        folder_case_map[folder] = ans
+    return ans
+
+
+def corrected_case_for_name(container: Container, name: str, folder_case_map: FolderCaseMap | None = None) -> str | None:
+    """Return the name of the file that matches name ignoring case, or None if
+    no such file exists. When looking up many names, pass in the same
+    folder_case_map, initially empty, to avoid listing a folder repeatedly. It
+    must be discarded when files are added, removed or renamed."""
     parts = name.split('/')
     ans: list[str] = []
     base = ''
@@ -160,18 +185,28 @@ def corrected_case_for_name(container: Container, name: str) -> str | None:
         if container.exists(base):
             correctx = x
         else:
-            try:
-                candidates = set(os.listdir(os.path.dirname(container.name_to_abspath(base))))
-            except OSError:
-                return None  # one of the non-terminal components of name is a file instead of a directory
-            for q in candidates:
-                if q.lower() == x.lower():
-                    correctx = q
-                    break
-            else:
+            # candidates is None if one of the non-terminal components of name is a file instead of a directory
+            candidates = folder_names_by_case(os.path.dirname(container.name_to_abspath(base)), folder_case_map)
+            if candidates is None or (q := candidates.get(x.lower())) is None:
                 return None
+            correctx = q
         ans.append(correctx)
     return '/'.join(ans)
+
+
+def case_mismatched_name(container: Container, name: str) -> str | None:
+    """If name differs only in case from the name of a file in the book,
+    return the name of that file, otherwise return None. Works on both case
+    sensitive and case insensitive filesystems."""
+    if name in container.mime_map:
+        return None
+    if container.exists(name):
+        if os.path.isdir(container.name_to_abspath(name)):
+            return None
+        ans: str | None = actual_case_for_name(container, name)
+    else:
+        ans = corrected_case_for_name(container, name)
+    return ans if ans is not None and ans != name and ans in container.mime_map else None
 
 
 class PositionFinder:
@@ -273,9 +308,8 @@ def parse_css(
     fname: str = '<string>',
     is_declaration: Literal[False] = False,
     decode: Callable[[bytes], str] | None = None,
-    log_level: int | None = None,
     css_preprocessor: Callable[[str], str] | None = None,
-) -> CSSStyleSheet: ...
+) -> Stylesheet: ...
 @overload
 def parse_css(
     data: str | bytes | None,
@@ -283,50 +317,37 @@ def parse_css(
     *,
     is_declaration: Literal[True],
     decode: Callable[[bytes], str] | None = None,
-    log_level: int | None = None,
     css_preprocessor: Callable[[str], str] | None = None,
-) -> CSSStyleDeclaration: ...
+) -> DeclarationBlock: ...
 @overload
 def parse_css(
     data: str | bytes | None,
     fname: str = '<string>',
     is_declaration: bool = False,
     decode: Callable[[bytes], str] | None = None,
-    log_level: int | None = None,
     css_preprocessor: Callable[[str], str] | None = None,
-) -> CSSStyleSheet | CSSStyleDeclaration: ...
+) -> Stylesheet | DeclarationBlock: ...
 def parse_css(
     data: str | bytes | None,
     fname: str = '<string>',
     is_declaration: bool = False,
     decode: Callable[[bytes], str] | None = None,
-    log_level: int | None = None,
     css_preprocessor: Callable[[str], str] | None = None,
-) -> CSSStyleSheet | CSSStyleDeclaration:
-    if log_level is None:
-        import logging
-
-        log_level = logging.WARNING
-    from css_parser import CSSParser, log
+) -> Stylesheet | DeclarationBlock:
+    from kgcss import parse_style, parse_stylesheet
 
     from calibre.ebooks.oeb.base import _css_logger
 
-    log.setLevel(log_level)
-    log.raiseExceptions = False
     data = data or ''
     if isinstance(data, bytes):
         data = data.decode('utf-8') if decode is None else decode(data)
     if css_preprocessor is not None:
         data = css_preprocessor(data)
-    parser = CSSParser(
-        loglevel=log_level,
-        # We don't care about @import rules
-        fetcher=lambda x: (None, None),
-        log=_css_logger,
-    )
     if is_declaration:
-        return parser.parseStyle(data, validate=False)
-    return parser.parseString(data, href=fname, validate=False)
+        return parse_style(data, log=_css_logger)
+    # Without a fetcher @import rules are never loaded, polish code follows
+    # them itself (porting.md §5.1)
+    return parse_stylesheet(data, href=fname, log=_css_logger)
 
 
 def handle_entities(text: str, func: CaseFunc) -> str:
@@ -351,7 +372,7 @@ def apply_func_to_match_groups(match: re.Match[str], func: CaseFunc = icu_upper,
         except IndexError:
             break
         found_groups = True
-        if start > -1:
+        if start > -1 and start >= pos:  # skip groups nested inside already processed groups
             parts.append(match.string[pos:start])
             parts.append(f(match.string[start:end]))
             pos = end
@@ -365,9 +386,9 @@ def apply_func_to_html_text(match: re.Match[str], func: CaseFunc = icu_upper, ha
     """Apply the specified function only to text between HTML tag definitions."""
 
     def f(text: str) -> str:
-        return handle_entities(text, func)
+        return prepare_string_for_xml(handle_entities(text, func))
 
-    parts = re.split(r'(<[^>]+>)', match.group())
+    parts = re.split(r'''(<(?:[^>"']|"[^"]*"|'[^']*')+>)''', match.group())
     parts = (x if x.startswith('<') else f(x) for x in parts)
     return ''.join(parts)
 

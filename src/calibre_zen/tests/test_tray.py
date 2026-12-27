@@ -1375,6 +1375,6 @@ class TestTakeLibraryBack(ZenTestCase):
         import calibre.gui2.main as gm
 
         src = inspect.getsource(gm)
-        # 9.18 annotated the signature; the lock is still the body's first line
-        self.assertRegex(src, r"def run_gui\(opts, args, app, gui_debug=None\)( -> [^:]+)?:\n    with SingleInstance\('db'\) as si:")
+        # calibre annotates the signature; the lock is still the body's first line
+        self.assertRegex(src, r"def run_gui\(opts\b[^\n]*\bargs\b[^\n]*\bapp\b[^\n]*\bgui_debug\b[^\n]*:\n    with SingleInstance\('db'\) as si:")
         self.assertIn('return run_gui(opts, args, app, gui_debug=gui_debug)', inspect.getsource(gm.run_main))

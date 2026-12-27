@@ -24,7 +24,7 @@ from polyglot.binary import from_hex_unicode as decode_name  # ruff: ignore[unus
 from polyglot.builtins import as_unicode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from calibre.db.cache import Cache
     from calibre.prints import PrintKwargs
@@ -58,12 +58,12 @@ class MultiDict[V](dict[str, list[V]]):  # {{{
     # Assigning to a key appends a value and reading a key returns the last
     # value, so the item methods intentionally differ from those of dict
 
-    def __setitem__(self, key: str, val: V) -> None:  # ty: ignore[invalid-method-override]
+    def __setitem__(self, key: str, val: V) -> None:  # ty: ignore[incompatible-method-override]
         vals = dict.get(self, key, [])
         vals.append(val)
         dict.__setitem__(self, key, vals)
 
-    def __getitem__(self, key: str) -> V:  # ty: ignore[invalid-method-override]
+    def __getitem__(self, key: str) -> V:  # ty: ignore[incompatible-method-override]
         return dict.__getitem__(self, key)[-1]
 
     @staticmethod
@@ -74,12 +74,7 @@ class MultiDict[V](dict[str, list[V]]):  # {{{
             dict.__setitem__(ans, as_unicode(k), [as_unicode(x) for x in v])
         return ans
 
-    def update_from_listdict(self, ld: Mapping[str, Iterable[V]]) -> None:
-        for key, values in ld.items():
-            for val in values:
-                self[key] = val
-
-    def items(self, duplicates: bool = True) -> Iterator[tuple[str, V]]:  # ty: ignore[invalid-method-override]
+    def items(self, duplicates: bool = True) -> Iterator[tuple[str, V]]:  # ty: ignore[incompatible-method-override]
         f = dict.items
         for k, v in f(self):
             if duplicates:
@@ -90,7 +85,7 @@ class MultiDict[V](dict[str, list[V]]):  # {{{
 
     iteritems = items
 
-    def values(self, duplicates: bool = True) -> Iterator[V]:  # ty: ignore[invalid-method-override]
+    def values(self, duplicates: bool = True) -> Iterator[V]:  # ty: ignore[incompatible-method-override]
         f = dict.values
         for v in f(self):
             if duplicates:
@@ -114,7 +109,7 @@ class MultiDict[V](dict[str, list[V]]):  # {{{
     def get(self, key: str, default: object = None, *, all: Literal[True]) -> list[V]: ...
     @overload
     def get(self, key: str, default: object, all: Literal[True]) -> list[V]: ...
-    def get(self, key: str, default: object = None, all: bool = False) -> object:  # ty: ignore[invalid-method-override]
+    def get(self, key: str, default: object = None, all: bool = False) -> object:  # ty: ignore[incompatible-method-override]
         if all:
             try:
                 return dict.__getitem__(self, key)
@@ -133,7 +128,7 @@ class MultiDict[V](dict[str, list[V]]):  # {{{
     def pop(self, key: str, default: object = None, *, all: Literal[True]) -> list[V]: ...
     @overload
     def pop(self, key: str, default: object, all: Literal[True]) -> list[V]: ...
-    def pop(self, key: str, default: object = None, all: bool = False) -> object:  # ty: ignore[invalid-method-override]
+    def pop(self, key: str, default: object = None, all: bool = False) -> object:  # ty: ignore[incompatible-method-override]
         ans = dict.pop(self, key, default)
         if ans is default:
             return [] if all else default
@@ -334,7 +329,7 @@ class RotatingStream:
             self.stream = share_open(self.filename, 'a', newline='')
         else:
             # see https://bugs.python.org/issue27805
-            self.stream = open(os.open(self.filename, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, mode=0o666), 'w')  # ruff: ignore[open-file-with-context-handler]
+            self.stream = open(os.open(self.filename, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, mode=0o666), 'w')  # ruff: ignore[open-file-without-context-manager]
         try:
             self.stream.tell()
         except OSError:
@@ -399,6 +394,11 @@ class RotatingLog(ServerLog):
     def flush(self) -> None:
         for o in self.outputs:
             o.flush()
+
+    def clear(self) -> None:
+        for o in self.outputs:
+            if isinstance(o, RotatingStream):
+                o.clear()
 
 
 # }}}

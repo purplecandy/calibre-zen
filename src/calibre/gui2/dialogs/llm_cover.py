@@ -46,6 +46,8 @@ from calibre.gui2.widgets2 import Dialog, FlowLayout
 from calibre.utils.localization import _, ngettext
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from calibre.customize import AIProviderPlugin
 
 # The purpose used both to configure AI providers and to look up the
@@ -292,7 +294,7 @@ class PromptEdit(QPlainTextEdit):
         menu = self.createStandardContextMenu()
         assert menu is not None
         menu.addSeparator()
-        ac = menu.addAction(QIcon.ic('plus.png'), _('Save current text as custom style…'))
+        ac = menu.addAction(QIcon.ic('plus.png'), _('Save current text as custom style'))
         assert ac is not None
         ac.triggered.connect(self.save_as_custom_requested)
         ac.setEnabled(bool(self.toPlainText().strip()))
@@ -359,7 +361,7 @@ class CustomStylesWidget(QWidget):
         lw.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         l.addWidget(lw)
         bh = QHBoxLayout()
-        self.add_button = ab = QPushButton(QIcon.ic('plus.png'), _('&Add style…'), self)
+        self.add_button = ab = QPushButton(QIcon.ic('plus.png'), _('&Add style'), self)
         ab.clicked.connect(self.add_style)
         bh.addWidget(ab)
         self.remove_button = rb = QPushButton(QIcon.ic('trash.png'), _('&Delete selected'), self)
@@ -403,7 +405,7 @@ class TemplateFieldRow(QWidget):
         ed.setText(value)
         ed.setPlaceholderText(_('Leave empty to use the value directly'))
         h.addWidget(ed, 1)
-        self.btn = btn = QPushButton(QIcon.ic('template_funcs.png'), _('&Edit…'), self)
+        self.btn = btn = QPushButton(QIcon.ic('template_funcs.png'), _('&Edit'), self)
         btn.setToolTip(_('Open the calibre template editor'))
         btn.clicked.connect(self._open_editor)
         h.addWidget(btn)
@@ -524,7 +526,7 @@ class CoverSettingsDialog(LLMSettingsDialogBase):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(name='llm-cover-settings-dialog', prefs=gprefs, title=_('Cover generation settings'), parent=parent)
 
-    def custom_tabs(self):
+    def custom_tabs(self) -> Iterator[tuple[str, str, QWidget]]:
         yield 'default_cover.png', _('Cover &generation'), CoverGenSettingsWidget(self)
         yield 'template_funcs.png', _('&Templates'), TemplatesSettingsWidget(self)
 

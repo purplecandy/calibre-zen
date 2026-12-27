@@ -13,6 +13,7 @@ engine, so these run wherever the rest of the suite does.
 import inspect
 import os
 import re
+from annotationlib import Format
 
 from calibre_zen.tests.base import ZenTestCase
 
@@ -21,7 +22,7 @@ SHEET = '22-reader.qss'
 
 def selectors(text: str) -> list:
     "Every selector in a sheet, comments and `${token}` braces out of the way."
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.DOTALL)
     text = re.sub(r'\$\{(\w+)\}', r'$\1', text)
     return [s.strip() for m in re.finditer(r'([^{}]+)\{[^{}]*\}', text) for s in m.group(1).split(',')]
 
@@ -55,7 +56,12 @@ class TestReaderQt(ZenTestCase):
         from calibre_zen.reader.look import qt
 
         ours = qt.make_results_delegate(ResultsDelegate)
-        self.assertEqual(list(inspect.signature(ours.draw_match).parameters), list(inspect.signature(ResultsDelegate.draw_match).parameters))
+
+        def names(f):
+            # calibre's annotations name types it imports only for type checkers
+            return list(inspect.signature(f, annotation_format=Format.FORWARDREF).parameters)
+
+        self.assertEqual(names(ours.draw_match), names(ResultsDelegate.draw_match))
         self.assertTrue(issubclass(ours, ResultsDelegate))
 
     def test_the_contents_delegate_keeps_calibres_tooltip(self):

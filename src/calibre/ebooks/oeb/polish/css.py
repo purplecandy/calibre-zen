@@ -2,37 +2,47 @@
 # License: GPLv3 Copyright: 2014, Kovid Goyal <kovid at kovidgoyal.net>
 
 import re
-from collections import defaultdict
 from collections.abc import Callable
-from functools import lru_cache, partial
-from operator import itemgetter
+from functools import partial
 from typing import TYPE_CHECKING
 
-from css_parser.css import CSSRule, CSSStyleDeclaration, CSSStyleSheet
-from css_selectors import Select, SelectorError, SelectorSyntaxError, parse
-from css_selectors.parser import tokenize
+from kgcss import (
+    DeclarationBlock,
+    FontFaceRule,
+    GroupingRule,
+    Property,
+    RuleContainer,
+    RuleType,
+    Select,
+    SelectorError,
+    StyleRule,
+    Stylesheet,
+    is_color,
+    parse_value,
+    serialize_string,
+)
+from kgcss.cssom.values import Separator
+from kgcss.selectors import AttributeSelector
 from lxml import etree
 
-from calibre import force_unicode
-from calibre.ebooks.oeb.base import OEB_DOCS, OEB_STYLES, XHTML, css_text
-from calibre.ebooks.oeb.normalize_css import normalize_filter_css, normalizers
+from calibre.ebooks.oeb.base import OEB_DOCS, OEB_STYLES, SVG_MIME, XHTML
+from calibre.ebooks.oeb.normalize_css import normalize_filter_css, normalize_shorthand
 from calibre.ebooks.oeb.polish.pretty import pretty_script_or_style, pretty_xml_tree, serialize
 from calibre.utils.icu import lower as icu_lower
 from calibre.utils.icu import numeric_sort_key
 from calibre.utils.localization import _, ngettext
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator, Mapping
+    from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
 
-    from css_parser.css import CSSRuleList, CSSStyleRule, Property, Selector
-    from css_parser.css.value import Value
+    from kgcss import Rule, RuleList, Selector
     from lxml.etree import _Element
 
     from calibre.ebooks.oeb.polish.container import Container
     from calibre.utils.logging import Log
 
-type SheetTransform = Callable[[CSSStyleSheet], bool]
-type StyleTransform = Callable[[CSSStyleDeclaration], bool]
+type SheetTransform = Callable[[Stylesheet], bool]
+type StyleTransform = Callable[[DeclarationBlock], bool]
 
 
 class SelectorStatus:
@@ -40,34 +50,56 @@ class SelectorStatus:
     any_unused: bool = False
 
 
-def mark_used_selectors(rules: Iterable[CSSStyleRule], log: Log, select: Select) -> SelectorStatus:
+def delete_rule(rule: Rule) -> None:
+    "Remove a rule from the sheet or rule that contains it"
+    parent = rule.parent_rule
+    if isinstance(parent, RuleContainer):
+        parent.delete_rule(rule)
+    elif (sheet := rule.parent_style_sheet) is not None:
+        sheet.delete_rule(rule)
+
+
+def rule_lists(sheet: Stylesheet) -> Iterator[RuleList]:
+    "The list of top level rules of sheet and the lists of rules of the grouping rules in it, such as @media, at any depth"
+    yield sheet.rules
+    for rule in sheet.iter_rules():
+        if isinstance(rule, GroupingRule):
+            yield rule.rules
+
+
+#: Whether selectors match something, selectors that were never checked are
+#: not in it
+type UsedSelectors = dict[Selector, bool]
+
+
+def mark_used_selectors(rules: Iterable[StyleRule], log: Log, select: Select[_Element], used: UsedSelectors) -> SelectorStatus:
     ans = SelectorStatus()
     for rule in rules:
-        for selector in rule.selectorList:
-            if getattr(selector, 'calibre_used', False):
+        for selector in rule.selectors:
+            if used.get(selector, False):
                 ans.any_used = True
                 continue
             try:
-                if select.has_matches(selector.selectorText):
-                    selector.calibre_used = True
+                if select.has_matches(selector):
+                    used[selector] = True
                     ans.any_used = True
                 else:
                     ans.any_unused = True
-                    selector.calibre_used = False
+                    used[selector] = False
             except SelectorError:
                 # Cannot parse/execute this selector, be safe and assume it
                 # matches something
-                selector.calibre_used = True
+                used[selector] = True
                 ans.any_used = True
     return ans
 
 
 def get_imported_sheets(
-    name: str, container: Container, sheets: Mapping[str, CSSStyleSheet], recursion_level: int = 10, sheet: CSSStyleSheet | None = None
+    name: str, container: Container, sheets: Mapping[str, Stylesheet], recursion_level: int = 10, sheet: Stylesheet | None = None
 ) -> set[str]:
     ans: set[str] = set()
     sheet = sheet or sheets[name]
-    for rule in sheet.cssRules.rulesOfType(CSSRule.IMPORT_RULE):
+    for rule in sheet.rules.of_type(RuleType.IMPORT):
         if rule.href:
             iname = container.href_to_name(rule.href, name)
             if iname is not None and iname in sheets:
@@ -79,78 +111,117 @@ def get_imported_sheets(
     return ans
 
 
-def merge_declarations(first: CSSStyleDeclaration, second: CSSStyleDeclaration) -> None:
-    for prop in second.getProperties():
-        first.setProperty(prop)
-
-
-def merge_identical_selectors(sheet: CSSStyleSheet) -> int:
-    "Merge rules that have identical selectors"
-    selector_map: defaultdict[str, list[CSSStyleRule]] = defaultdict(list)
-    for rule in sheet.cssRules.rulesOfType(CSSRule.STYLE_RULE):
-        selector_map[rule.selectorText].append(rule)
-    remove: list[CSSStyleRule] = []
-    for rule_group in selector_map.values():
-        if len(rule_group) > 1:
-            for i in range(1, len(rule_group)):
-                merge_declarations(rule_group[0].style, rule_group[i].style)
-                remove.append(rule_group[i])
-    for rule in remove:
-        sheet.cssRules.remove(rule)
-    return len(remove)
-
-
-def merge_identical_properties(sheet: CSSStyleSheet) -> int:
-    "Merge rules having identical properties"
-    properties_map: defaultdict[tuple[tuple[str, str], ...], list[tuple[int, CSSStyleRule]]] = defaultdict(list)
-
-    def declaration_key(declaration: CSSStyleDeclaration) -> tuple[tuple[str, str], ...]:
-        return tuple(sorted(((prop.name, prop.propertyValue.value) for prop in declaration.getProperties()), key=itemgetter(0)))
-
-    for idx, rule in enumerate(sheet.cssRules):
-        if rule.type == CSSRule.STYLE_RULE:
-            properties_map[declaration_key(rule.style)].append((idx, rule))
-
-    removals: list[int] = []
-    num_merged = 0
-    for rule_group in properties_map.values():
-        if len(rule_group) < 2:
+def merge_declarations(first: DeclarationBlock, second: DeclarationBlock) -> None:
+    for prop in second:
+        existing = first.get_property(prop.name)
+        if existing is not None and existing.priority and not prop.priority:
+            # An earlier !important declaration wins over a later normal one
             continue
-        num_merged += len(rule_group)
-        selectors = rule_group[0][1].selectorList
-        seen = {s.selectorText for s in selectors}
-        rules = iter(rule_group)
-        next(rules)
-        for idx, rule in rules:
-            removals.append(idx)
-            for s in rule.selectorList:
-                q = s.selectorText
-                if q not in seen:
-                    seen.add(q)
-                    selectors.append(s)
-    for idx in sorted(removals, reverse=True):
-        sheet.cssRules.pop(idx)
-    return num_merged
+        # Remove first so that the property is placed after any shorthand
+        # properties in first that it would otherwise be overridden by
+        first.remove(prop.name)
+        first.set_property(prop)
 
 
-def remove_unused_selectors_and_rules(rules_container: CSSRuleList, rules: Iterable[CSSStyleRule], removal_stats: dict[str, int]) -> SelectorStatus:
+#: Rules that do not contain style declarations, and so cannot change the cascade
+NON_CASCADING_RULE_TYPES = frozenset((RuleType.FONT_FACE, RuleType.PAGE, RuleType.CHARSET, RuleType.NAMESPACE, RuleType.IMPORT, RuleType.COMMENT))
+VENDOR_PREFIX_PAT = re.compile(r'^-[a-z]+-')
+
+
+def property_families(style: DeclarationBlock) -> set[str]:
+    """The families of the properties in style, used to check if two
+    declarations could conflict. Shorthand and longhand properties, such as
+    font and font-weight, and vendor prefixed properties are in the same family."""
+    ans = set()
+    for prop in style:
+        name = prop.name.lower()
+        ans.add(name if name.startswith('--') else VENDOR_PREFIX_PAT.sub('', name).partition('-')[0])
+    return ans
+
+
+def can_move_across(rules: Iterable[Rule], families: set[str]) -> bool:
+    """Whether declarations with the specified property families can be moved
+    across rules, without changing the result of the cascade"""
+    for rule in rules:
+        if isinstance(rule, StyleRule) and not rule.rules:
+            if families & property_families(rule.style):
+                return False
+        elif rule.type not in NON_CASCADING_RULE_TYPES:
+            return False
+    return True
+
+
+def merge_rules(sheet: Stylesheet, key_for_rule: Callable[[StyleRule], Hashable], merge: Callable[[StyleRule, StyleRule], None]) -> tuple[int, int]:
+    """Merge rules having the same key into the first such rule, in the same
+    list of rules. Rules are merged only when the cascade order is preserved,
+    that is, when no rule in between could conflict with the moved declarations.
+    Returns the number of rules removed and the number of rules they were merged into."""
+    num_removed = 0
+    targets_merged_into: set[int] = set()
+    for rules in rule_lists(sheet):
+        items = list(rules)
+        removed: set[int] = set()
+        targets: dict[Hashable, int] = {}
+        for idx, rule in enumerate(items):
+            # Merging does not move nested rules
+            if not isinstance(rule, StyleRule) or rule.rules:
+                continue
+            key = key_for_rule(rule)
+            t = targets.get(key)
+            if t is not None and can_move_across((items[i] for i in range(t + 1, idx) if i not in removed), property_families(rule.style)):
+                target = items[t]
+                assert isinstance(target, StyleRule)
+                merge(target, rule)
+                rules.remove(rule)
+                removed.add(idx)
+                num_removed += 1
+                targets_merged_into.add(id(target))
+            else:
+                targets[key] = idx
+    return num_removed, len(targets_merged_into)
+
+
+def merge_identical_selectors(sheet: Stylesheet) -> int:
+    "Merge rules that have identical selectors, in the same list of rules, when that does not change the cascade"
+    return merge_rules(sheet, lambda rule: rule.selector_text, lambda first, second: merge_declarations(first.style, second.style))[0]
+
+
+def merge_identical_properties(sheet: Stylesheet) -> int:
+    "Merge rules having identical properties, in the same list of rules, when that does not change the cascade"
+
+    def declaration_key(rule: StyleRule) -> tuple[tuple[str, str, str], ...]:
+        return tuple(sorted((prop.name, prop.value_to_css(), prop.priority) for prop in rule.style))
+
+    def merge(first: StyleRule, second: StyleRule) -> None:
+        selectors = first.selectors
+        seen = {s.text for s in selectors}
+        for s in second.selectors:
+            if s.text not in seen:
+                seen.add(s.text)
+                selectors.append(s)
+
+    num_removed, num_targets = merge_rules(sheet, declaration_key, merge)
+    return num_removed + num_targets
+
+
+def remove_unused_selectors_and_rules(rules: Iterable[StyleRule], removal_stats: dict[str, int], used: UsedSelectors) -> SelectorStatus:
     ans = SelectorStatus()
     for r in rules:
         removals: list[int] = []
-        for i, sel in enumerate(r.selectorList):
-            if getattr(sel, 'calibre_used', True):
+        for i, sel in enumerate(r.selectors):
+            if used.get(sel, True):
                 ans.any_used = True
             else:
                 removals.append(i)
         if removals:
             ans.any_unused = True
-            if len(removals) == len(r.selectorList):
-                rules_container.remove(r)
+            if len(removals) == len(r.selectors):
+                delete_rule(r)
                 removal_stats['rules'] += 1
             else:
                 removal_stats['selectors'] += len(removals)
                 for i in reversed(removals):
-                    del r.selectorList[i]
+                    del r.selectors[i]
     return ans
 
 
@@ -173,13 +244,11 @@ def remove_unused_css(
     """
     report = report or (lambda x: x)
 
-    def safe_parse(name: str) -> CSSStyleSheet | None:
+    def safe_parse(name: str) -> Stylesheet | None:
         try:
-            ans = container.parsed(name)
+            return container.parsed_stylesheet(name)
         except TypeError:
             return None
-        assert isinstance(ans, CSSStyleSheet)
-        return ans
 
     maybe_sheets = {name: safe_parse(name) for name, mt in container.mime_map.items() if mt in OEB_STYLES}
     sheets = {k: v for k, v in maybe_sheets.items() if v is not None}
@@ -198,45 +267,60 @@ def remove_unused_css(
                 num_rules_merged += num
     import_map = {name: get_imported_sheets(name, container, sheets) for name in sheets}
     unreferenced_sheets = set(sheets)
-    if remove_unused_classes:
-        class_map = {name: {icu_lower(x) for x in classes_in_rule_list(sheet.cssRules)} for name, sheet in sheets.items()}
-    style_rules = {name: tuple(sheet.cssRules.rulesOfType(CSSRule.STYLE_RULE)) for name, sheet in sheets.items()}
+    style_rules = {name: tuple(sheet.iter_rules(RuleType.STYLE)) for name, sheet in sheets.items()}
 
     removal_stats = {'rules': 0, 'selectors': 0}
+    used: UsedSelectors = {}
     num_of_removed_classes = 0
+    # The class names from embedded stylesheets and the names of the
+    # stylesheets used by each HTML file, to remove unused classes once
+    # unused rules have been removed from all stylesheets
+    class_usage: list[tuple[str, _Element, set[str], set[str]]] = []
 
     for name, mt in container.mime_map.items():
-        if mt not in OEB_DOCS:
+        # SVG images can use stylesheets via their <style> elements
+        is_svg = mt == SVG_MIME
+        if is_svg:
+            if (svg_root := container.parsed_svg(name)) is None:
+                continue
+            root = svg_root
+        elif mt in OEB_DOCS:
+            root = container.parsed(name)
+        else:
             continue
-        root = container.parsed(name)
         assert isinstance(root, etree._Element)
-        select = Select(root, ignore_inappropriate_pseudo_classes=True)
+        # quirks_mode matches ids and classes case-insensitively, as the
+        # selector engine used before kgcss did
+        select = Select(root, ignore_inappropriate_pseudo_classes=True, quirks_mode=True)
         used_classes: set[str] = set()
+        used_sheets: set[str] = set()
         for style in root.xpath('//*[local-name()="style"]'):
             if style.get('type', 'text/css') == 'text/css' and style.text:
-                sheet = container.parse_css(style.text)
+                sheet = container.parse_stylesheet(style.text)
+                changed = False
                 if merge_rules:
                     num = merge_identical_selectors(sheet)
                     if num:
                         num_merged += num
-                        container.dirty(name)
+                        changed = True
                 if merge_rules_with_identical_properties:
                     num = merge_identical_properties(sheet)
                     if num:
                         num_rules_merged += num
-                        container.dirty(name)
-                if remove_unused_classes:
-                    used_classes |= {icu_lower(x) for x in classes_in_rule_list(sheet.cssRules)}
+                        changed = True
                 imports = get_imported_sheets(name, container, sheets, sheet=sheet)
                 for imported_sheet in imports:
                     unreferenced_sheets.discard(imported_sheet)
-                    mark_used_selectors(style_rules[imported_sheet], container.log, select)
-                    if remove_unused_classes:
-                        used_classes |= class_map[imported_sheet]
-                rules = tuple(sheet.cssRules.rulesOfType(CSSRule.STYLE_RULE))
-                if mark_used_selectors(rules, container.log, select).any_unused:
-                    remove_unused_selectors_and_rules(sheet.cssRules, rules, removal_stats)
-                    style.text = force_unicode(sheet.cssText, 'utf-8')
+                    mark_used_selectors(style_rules[imported_sheet], container.log, select, used)
+                    used_sheets.add(imported_sheet)
+                rules = tuple(sheet.iter_rules(RuleType.STYLE))
+                if mark_used_selectors(rules, container.log, select, used).any_unused:
+                    remove_unused_selectors_and_rules(rules, removal_stats, used)
+                    changed = True
+                if remove_unused_classes:
+                    used_classes |= {icu_lower(x) for x in classes_in_sheet(sheet)}
+                if changed:
+                    style.text = container.stylesheet_text(sheet)
                     pretty_script_or_style(container, style)
                     container.dirty(name)
 
@@ -244,18 +328,32 @@ def remove_unused_css(
             sname = container.href_to_name(link.get('href'), name)
             if sname not in sheets:
                 continue
-            mark_used_selectors(style_rules[sname], container.log, select)
-            if remove_unused_classes:
-                used_classes |= class_map[sname]
+            mark_used_selectors(style_rules[sname], container.log, select, used)
+            used_sheets.add(sname)
             unreferenced_sheets.discard(sname)
 
             for iname in import_map[sname]:
                 unreferenced_sheets.discard(iname)
-                mark_used_selectors(style_rules[iname], container.log, select)
-                if remove_unused_classes:
-                    used_classes |= class_map[iname]
+                mark_used_selectors(style_rules[iname], container.log, select, used)
+                used_sheets.add(iname)
 
-        if remove_unused_classes:
+        if remove_unused_classes and not is_svg:
+            class_usage.append((name, root, used_classes, used_sheets))
+
+    for name, sheet in sheets.items():
+        if name in unreferenced_sheets:
+            continue
+        q = remove_unused_selectors_and_rules(style_rules[name], removal_stats, used)
+        if q.any_unused:
+            container.dirty(name)
+
+    if class_usage:
+        class_map = {name: {icu_lower(x) for x in classes_in_sheet(sheet)} for name, sheet in sheets.items()}
+        for name, root, used_classes, used_sheets in class_usage:
+            for sname in used_sheets:
+                used_classes |= class_map[sname]
+            if ALL_CLASSES in used_classes:
+                continue
             for elem in root.xpath('//*[@class]'):
                 original_classes: list[str] = elem.get('class', '').split()
                 classes: list[str] = []
@@ -269,13 +367,6 @@ def remove_unused_css(
                         del elem.attrib['class']
                     num_of_removed_classes += len(original_classes) - len(classes)
                     container.dirty(name)
-
-    for name, sheet in sheets.items():
-        if name in unreferenced_sheets:
-            continue
-        q = remove_unused_selectors_and_rules(sheet.cssRules, style_rules[name], removal_stats)
-        if q.any_unused:
-            container.dirty(name)
     num_sheets_removed = 0
     if remove_unreferenced_sheets and unreferenced_sheets:
         num_sheets_removed += len(unreferenced_sheets)
@@ -329,37 +420,78 @@ def remove_unused_css(
     return num_changes > 0
 
 
-def filter_declaration(style: CSSStyleDeclaration, properties: set[str] | frozenset[str] = frozenset()) -> bool:
+def remove_color_from_background(value: str) -> str | None:
+    """
+    Return the value of the background shorthand with the color removed or None
+    if it does not specify a color. The color can only be in the final layer.
+    """
+    items = parse_value(value).items
+    start = 0
+    for i, c in enumerate(items):
+        if isinstance(c, Separator) and c.css_text == ',':
+            start = i + 1
+    color_indices = {i for i in range(start, len(items)) if is_color(items[i])}
+    if not color_indices:
+        return None
+    parts: list[str] = []
+    for i, c in enumerate(items):
+        if i in color_indices:
+            continue
+        if isinstance(c, Separator) and c.css_text == ',' and parts:
+            parts[-1] += ','
+        else:
+            parts.append(c.css_text)
+    return ' '.join(parts)
+
+
+def filter_declaration(style: DeclarationBlock, properties: set[str] | frozenset[str] = frozenset()) -> bool:
     changed = False
     for prop in properties:
-        if style.removeProperty(prop) != '':
+        if style.remove(prop) != '':
             changed = True
-    all_props = set(style.keys())
-    for prop in style.getProperties():
-        n = normalizers.get(prop.name, None)
-        if n is not None:
-            normalized = n(prop.name, prop.propertyValue)
-            removed = properties.intersection(set(normalized))
-            if removed:
-                changed = True
-                style.removeProperty(prop.name)
-                for prop in set(normalized) - removed - all_props:
-                    style.setProperty(prop, normalized[prop])
+    if 'background-color' in properties and 'background' not in properties:
+        for prop in tuple(style):
+            if prop.name.lower() == 'background':
+                nval = remove_color_from_background(prop.value_to_css())
+                if nval is not None:
+                    changed = True
+                    if nval:
+                        style.set(prop.name, nval, prop.priority)
+                    else:
+                        style.remove(prop.name)
+    for prop in tuple(style):
+        normalized = normalize_shorthand(prop.name, prop.value_to_css())
+        if normalized is None:
+            continue
+        removed = properties.intersection(normalized)
+        if not removed:
+            continue
+        changed = True
+        decls = tuple(style)
+        pos = next(i for i, x in enumerate(decls) if x is prop)
+        replacements: list[Property] = []
+        for name, value in normalized.items():
+            if name in removed:
+                continue
+            others = [(i, x) for i, x in enumerate(decls) if x is not prop and x.name.lower() == name]
+            # A declaration wins over the shorthand if it is more important or
+            # equally important and comes later
+            if any(bool(x.priority) > bool(prop.priority) or (bool(x.priority) == bool(prop.priority) and i > pos) for i, x in others):
+                continue
+            for i, x in others:
+                style.remove_declaration(x)
+            replacements.append(Property(name, value, prop.priority))
+        style.replace_declaration(prop, replacements)
     return changed
 
 
-def filter_sheet(sheet: CSSStyleSheet, properties: set[str] | frozenset[str] = frozenset()) -> bool:
-    from css_parser.css import CSSRule
-
+def filter_sheet(sheet: Stylesheet, properties: set[str] | frozenset[str] = frozenset()) -> bool:
     changed = False
-    remove: list[CSSStyleRule] = []
-    for rule in sheet.cssRules.rulesOfType(CSSRule.STYLE_RULE):
+    for rule in tuple(sheet.iter_rules(RuleType.STYLE)):
         if filter_declaration(rule.style, properties):
             changed = True
-            if rule.style.length == 0:
-                remove.append(rule)
-    for rule in remove:
-        sheet.cssRules.remove(rule)
+            if len(rule.style) == 0 and not rule.rules:
+                delete_rule(rule)
     return changed
 
 
@@ -369,23 +501,23 @@ def transform_inline_styles(container: Container, name: str, transform_sheet: Sh
     changed = False
     for style in root.xpath('//*[local-name()="style"]') if transform_sheet is not None else ():
         if style.text and (style.get('type') or 'text/css').lower() == 'text/css':
-            sheet = container.parse_css(style.text)
+            sheet = container.parse_stylesheet(style.text)
             assert transform_sheet is not None  # the loop only runs if transform_sheet is not None
             if transform_sheet(sheet):
                 changed = True
-                style.text = force_unicode(sheet.cssText, 'utf-8')
+                style.text = container.stylesheet_text(sheet)
                 pretty_script_or_style(container, style)
     for elem in root.xpath('//*[@style]') if transform_style is not None else ():
         text = elem.get('style', None)
         if text:
-            style = container.parse_css(text, is_declaration=True)
+            style = container.parse_style(text)
             assert transform_style is not None  # the loop only runs if transform_style is not None
             if transform_style(style):
                 changed = True
-                if style.length == 0:
+                if len(style) == 0:
                     del elem.attrib['style']
                 else:
-                    elem.set('style', force_unicode(style.getCssText(separator=' '), 'utf-8'))
+                    elem.set('style', style.to_css(single_line=True))
     return changed
 
 
@@ -405,8 +537,7 @@ def transform_css(
     for name in names:
         mt = container.mime_map[name]
         if mt in OEB_STYLES:
-            sheet = container.parsed(name)
-            assert isinstance(sheet, CSSStyleSheet)
+            sheet = container.parsed_stylesheet(name)
             if transform_sheet is not None and transform_sheet(sheet):
                 container.dirty(name)
                 doc_changed = True
@@ -434,87 +565,36 @@ def filter_css(container: Container, properties: Iterable[str], names: Collectio
     )
 
 
-def _classes_in_selector(selector: object, classes: set[str]) -> None:
-    for attr in ('selector', 'subselector', 'parsed_tree'):
-        s = getattr(selector, attr, None)
-        if s is not None:
-            _classes_in_selector(s, classes)
-    # Selectors such as :is(), :not(), :has() and :nth-child(An+B of S)
-    for s in getattr(selector, 'selector_list', None) or ():
-        _classes_in_selector(s, classes)
-    cn = getattr(selector, 'class_name', None)
-    if cn is not None:
-        classes.add(cn)
+# Not a valid class name, as class names cannot contain whitespace. Present in
+# the result of classes_in_sheet() when a selector depends on the class
+# attribute as a whole, as in [class^=x], so that all classes must be kept.
+ALL_CLASSES = ' '
 
 
-@lru_cache(maxsize=4096)
-def classes_in_selector(text: str) -> set[str]:
+def classes_in_sheet(sheet: Stylesheet) -> set[str]:
+    "The class names used in the selectors of the style rules of sheet, at any depth, including [class~=name]"
     classes: set[str] = set()
-    try:
-        for selector in parse(text):
-            _classes_in_selector(selector, classes)
-    except SelectorSyntaxError:
-        pass
+    for rule in sheet.iter_rules(RuleType.STYLE):
+        for selector in rule.selectors:
+            try:
+                classes |= selector.class_names()
+                for n in selector.walk():
+                    if isinstance(n, AttributeSelector) and n.name.lower() == 'class':
+                        if n.operator == '~=':
+                            classes.add(n.value or '')
+                        else:
+                            classes.add(ALL_CLASSES)
+            except SelectorError:
+                continue  # an invalid selector, which browsers ignore, has no classes
     return classes
 
 
-def classes_in_rule_list(css_rules: CSSRuleList) -> set[str]:
-    classes: set[str] = set()
-    for rule in css_rules:
-        if rule.type == rule.STYLE_RULE:
-            classes |= classes_in_selector(rule.selectorText)
-        elif hasattr(rule, 'cssRules'):
-            classes |= classes_in_rule_list(rule.cssRules)
-    return classes
-
-
-def rename_ids_in_selector(text: str, id_map: dict[str, str]) -> str:
-    """Return the selector text with the ids in id_map renamed, in both #id
-    and [id="..."] selectors. The new ids must be valid CSS identifiers."""
-    try:
-        tokens = tuple(tokenize(text))
-    except SelectorSyntaxError:
-        return text
-
-    def skip_space(i: int, step: int = 1) -> int:
-        while 0 <= i < len(tokens) and tokens[i].type == 'S':
-            i += step
-        return i
-
-    replacements: list[tuple[int, int, str]] = []
-    for i, tok in enumerate(tokens):
-        if tok.type == 'HASH':
-            nid = id_map.get(tok.value)
-            if nid is not None:
-                replacements.append((tok.pos, tokens[i + 1].pos, '#' + nid))
-        elif tok.type == 'IDENT' and tok.value.lower() == 'id':
-            prev = skip_space(i - 1, -1)
-            if prev < 0 or not tokens[prev].is_delim('['):
-                continue
-            j = skip_space(i + 1)
-            if not tokens[j].is_delim('='):
-                continue
-            j = skip_space(j + 1)
-            val = tokens[j]
-            if val.type in ('STRING', 'IDENT'):
-                nid = id_map.get(val.value)
-                if nid is not None:
-                    replacements.append((val.pos, tokens[j + 1].pos, f'"{nid}"'))
-    for start, end, repl in reversed(replacements):
-        text = text[:start] + repl + text[end:]
-    return text
-
-
-def rename_ids_in_rule_list(css_rules: CSSRuleList, id_map: dict[str, str]) -> bool:
+def rename_ids_in_sheet(sheet: Stylesheet, id_map: Mapping[str, str]) -> bool:
+    "Rename the ids, in #id and [id=...] selectors, of the style rules of sheet, at any depth"
     changed = False
-    for rule in css_rules:
-        if rule.type == rule.STYLE_RULE:
-            q = rename_ids_in_selector(rule.selectorText, id_map)
-            if q != rule.selectorText:
-                rule.selectorText = q
-                changed = True
-        elif hasattr(rule, 'cssRules'):
-            changed = rename_ids_in_rule_list(rule.cssRules, id_map) or changed
+    for rule in sheet.iter_rules(RuleType.STYLE):
+        if rule.selectors.rename_ids(id_map):
+            changed = True
     return changed
 
 
@@ -523,75 +603,51 @@ def rename_ids_in_css(container: Container, id_map: dict[str, str], names: Colle
     Rename id selectors in all CSS rules in the book, both in stylesheets and
     in <style> tags.
 
-    :param id_map: A mapping of {old_id: new_id}. The new ids must be valid CSS identifiers.
+    :param id_map: A mapping of {old_id: new_id}.
     :param names: The files in which to rename. Defaults to all HTML and CSS files in the book.
     """
-    return transform_css(container, transform_sheet=lambda sheet: rename_ids_in_rule_list(sheet.cssRules, id_map), names=names)
+    return transform_css(container, transform_sheet=partial(rename_ids_in_sheet, id_map=id_map), names=names)
 
 
-def iter_declarations(sheet_or_rule: CSSStyleSheet | CSSRule | CSSStyleDeclaration) -> Iterator[CSSStyleDeclaration]:
-    if hasattr(sheet_or_rule, 'cssRules'):
-        for rule in sheet_or_rule.cssRules:
-            yield from iter_declarations(rule)
-    elif hasattr(sheet_or_rule, 'style'):
-        yield sheet_or_rule.style
-    elif isinstance(sheet_or_rule, CSSStyleDeclaration):
-        yield sheet_or_rule
+RULE_PRIORITIES = {t: i for i, t in enumerate((RuleType.COMMENT, RuleType.CHARSET, RuleType.IMPORT, RuleType.NAMESPACE))}
 
 
-def remove_property_value(prop: Property, predicate: Callable[[Value], bool]) -> bool:
-    """Remove the Values that match the predicate from this property. If all
-    values of the property would be removed, the property is removed from its
-    parent instead. Note that this means the property must have a parent (a
-    CSSStyleDeclaration)."""
-    removed_vals = list(filter(predicate, prop.propertyValue))
-    if len(removed_vals) == len(prop.propertyValue):
-        prop.parent.removeProperty(prop.name)
-    else:
-        x = css_text(prop.propertyValue)
-        for v in removed_vals:
-            x = x.replace(css_text(v), '').strip()
-        prop.propertyValue.cssText = x
-    return bool(removed_vals)
-
-
-RULE_PRIORITIES = {t: i for i, t in enumerate((CSSRule.COMMENT, CSSRule.CHARSET_RULE, CSSRule.IMPORT_RULE, CSSRule.NAMESPACE_RULE))}
-
-
-def sort_sheet(container: Container, sheet_or_text: str | CSSStyleSheet) -> CSSStyleSheet:
+def sort_sheet(container: Container, sheet_or_text: str | Stylesheet) -> Stylesheet:
     """Sort the rules in a stylesheet. Note that in the general case this can
     change the effective styles, but for most common sheets, it should be safe.
     """
-    sheet = container.parse_css(sheet_or_text) if isinstance(sheet_or_text, str) else sheet_or_text
+    sheet = container.parse_stylesheet(sheet_or_text) if isinstance(sheet_or_text, str) else sheet_or_text
 
     def text_sort_key(x: object) -> bytes:
         return numeric_sort_key(str(x or ''))
 
-    def selector_sort_key(x: Selector) -> tuple[tuple[int, int, int, int], bytes]:
-        return (x.specificity, text_sort_key(x.selectorText))
+    def selector_sort_key(x: Selector) -> tuple[tuple[int, int, int], bytes]:
+        try:
+            specificity = x.specificity
+        except SelectorError:
+            specificity = (0, 0, 0)
+        return specificity, text_sort_key(x.text)
 
-    def rule_sort_key(rule: CSSRule) -> tuple[int, bytes, object]:
+    def rule_sort_key(rule: Rule) -> tuple[int, bytes, object]:
         primary = RULE_PRIORITIES.get(rule.type, len(RULE_PRIORITIES))
-        secondary = text_sort_key(getattr(rule, 'atkeyword', '') or '')
         tertiary = None
-        if rule.type == CSSRule.STYLE_RULE:
+        if isinstance(rule, StyleRule):
             primary += 1
-            selectors = sorted(rule.selectorList, key=selector_sort_key)
-            tertiary = selector_sort_key(selectors[0])
-            rule.selectorText = ', '.join(s.selectorText for s in selectors)
-        elif rule.type == CSSRule.FONT_FACE_RULE:
-            try:
-                tertiary = text_sort_key(rule.style.getPropertyValue('font-family'))
-            except Exception:
-                pass
-
+            secondary = b''
+            # In place, as assigning the text of an invalid selector raises
+            rule.selectors.sort(key=selector_sort_key)
+            tertiary = selector_sort_key(rule.selectors[0])
+        else:
+            secondary = text_sort_key(rule.type.value)
+            if isinstance(rule, FontFaceRule):
+                tertiary = text_sort_key(rule.style.get_value('font-family'))
         return primary, secondary, tertiary
 
-    sheet.cssRules.sort(key=rule_sort_key)
+    sheet.rules.sort(key=rule_sort_key)
     return sheet
 
 
-def add_stylesheet_links(container: Container, name: str, text: str) -> bytes | None:
+def add_stylesheet_links(container: Container, name: str, text: str | bytes) -> bytes | None:
     root = container.parse_xhtml(text, name)
     heads = root.xpath('//*[local-name() = "head"]')
     if not heads:
@@ -608,49 +664,53 @@ def add_stylesheet_links(container: Container, name: str, text: str) -> bytes | 
     return serialize(root, 'text/html')
 
 
-def rename_class_in_rule_list(css_rules: CSSRuleList, old_name: str, new_name: str) -> bool:
-    # this regex will not match class names inside attribute value selectors
-    # and it will match id selectors that contain .old_name but its the best
-    # that can be done without implementing a full parser for CSS selectors
-    pat = re.compile(rf'(?<=\.){re.escape(old_name)}(?:\W|$)')
-
-    def repl(m: re.Match[str]) -> str:
-        return m.group().replace(old_name, new_name)
-
+def rename_class_in_attribute_selectors(rule: StyleRule, old_name: str, new_name: str) -> bool:
+    "Rename a class in attribute selectors of the form [class~=old_name] in the selectors of rule"
+    texts = []
     changed = False
-    for rule in css_rules:
-        if rule.type == rule.STYLE_RULE:
-            old = rule.selectorText
-            q = pat.sub(repl, old)
-            if q != old:
-                changed = True
-                rule.selectorText = q
-        elif hasattr(rule, 'cssRules'):
-            if rename_class_in_rule_list(rule.cssRules, old_name, new_name):
-                changed = True
+    for sel in rule.selectors:
+        text = sel.text
+        matches = [
+            n
+            for n in sel.walk()
+            if isinstance(n, AttributeSelector) and n.namespace is None and n.name.lower() == 'class' and n.operator == '~=' and n.value == old_name
+        ]
+        for n in sorted(matches, key=lambda n: n.span[0], reverse=True):
+            start, end = n.span
+            text = text[:start] + '[class~=' + serialize_string(new_name) + (f' {n.case}' if n.case else '') + ']' + text[end:]
+            changed = True
+        texts.append(text)
+    if changed:
+        rule.selector_text = ', '.join(texts)
+    return changed
+
+
+def rename_class_in_sheet(sheet: Stylesheet, old_name: str, new_name: str) -> bool:
+    "Rename a class in the selectors of the style rules of sheet, at any depth"
+    changed = False
+    for rule in sheet.iter_rules(RuleType.STYLE):
+        if rule.selectors.rename_classes({old_name: new_name}):
+            changed = True
+        if rename_class_in_attribute_selectors(rule, old_name, new_name):
+            changed = True
     return changed
 
 
 def rename_class_in_doc(container: Container, root: _Element, old_name: str, new_name: str) -> bool:
     changed = False
-    pat = re.compile(rf'(?:^|\W){re.escape(old_name)}(?:\W|$)')
-
-    def repl(m: re.Match[str]) -> str:
-        return m.group().replace(old_name, new_name)
-
     for elem in root.xpath('//*[@class]'):
         old = elem.get('class')
         if old:
-            new = pat.sub(repl, old)
-            if new != old:
+            classes = old.split()
+            if old_name in classes:
                 changed = True
-                elem.set('class', new)
+                elem.set('class', ' '.join(new_name if x == old_name else x for x in classes))
     for style in root.xpath('//*[local-name()="style"]'):
         if style.get('type', 'text/css') == 'text/css' and style.text:
-            sheet = container.parse_css(style.text)
-            if rename_class_in_rule_list(sheet.cssRules, old_name, new_name):
+            sheet = container.parse_stylesheet(style.text)
+            if rename_class_in_sheet(sheet, old_name, new_name):
                 changed = True
-                style.text = force_unicode(sheet.cssText, 'utf-8')
+                style.text = container.stylesheet_text(sheet)
     return changed
 
 
@@ -661,9 +721,8 @@ def rename_class(container: Container, old_name: str, new_name: str) -> bool:
     for sheet_name in container.manifest_items_of_type(lambda mt: mt in OEB_STYLES):
         if sheet_name is None:  # manifest entry whose href does not resolve to a name in the book
             continue
-        sheet = container.parsed(sheet_name)
-        assert isinstance(sheet, CSSStyleSheet)
-        if rename_class_in_rule_list(sheet.cssRules, old_name, new_name):
+        sheet = container.parsed_stylesheet(sheet_name)
+        if rename_class_in_sheet(sheet, old_name, new_name):
             container.dirty(sheet_name)
             changed = True
     for doc_name in container.manifest_items_of_type(lambda mt: mt in OEB_DOCS):

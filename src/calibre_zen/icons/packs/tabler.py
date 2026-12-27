@@ -311,6 +311,7 @@ EXTRA = (
     'power',
     'run',
     'star-half',
+    'table',
     'volume',
     'walk',
     'world-search',

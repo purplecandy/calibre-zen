@@ -79,7 +79,7 @@ def comment(path_or_stream: str | bytes | IO[bytes]) -> str:
 
 
 def extract_member(
-    path_or_stream: str | bytes | IO[bytes], match: re.Pattern[str] | None = re.compile(r'\.(jpg|jpeg|gif|png)\s*$', re.I), name: str | None = None
+    path_or_stream: str | bytes | IO[bytes], match: re.Pattern[str] | None = re.compile(r'\.(jpg|jpeg|gif|png)\s*$', re.IGNORECASE), name: str | None = None
 ) -> tuple[str, bytes] | None:
     from unrardll import extract_member
 
@@ -103,16 +103,6 @@ def extract_members(path_or_stream: str | bytes | IO[bytes], callback: Callable[
 
     with StreamAsPath(path_or_stream) as path:
         extract_members(make_long_path_useable(path), callback)
-
-
-def extract_first_alphabetically(stream: str | bytes | IO[bytes]) -> tuple[str, bytes] | None:
-    from calibre.libunzip import sort_key
-
-    names_ = sorted(
-        (x for x in names(stream) if os.path.splitext(x)[1][1:].lower() in {'png', 'jpg', 'jpeg', 'gif', 'webp'}),
-        key=sort_key,
-    )
-    return extract_member(stream, name=names_[0], match=None)
 
 
 def extract_cover_image(stream: str | bytes | IO[bytes]) -> tuple[str, bytes] | None:

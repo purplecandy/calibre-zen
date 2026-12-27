@@ -64,6 +64,8 @@ all_settings = {
     'paged_wheel_scrolls_by_screen': {'default': False, 'category': 'read_book'},
     'paged_wheel_section_jumps': {'default': True, 'category': 'read_book'},
     'paged_pixel_scroll_threshold': {'default': 60, 'category': 'read_book'},
+    'paged_turn_animation': {'default': 'none', 'category': 'read_book'},
+    'paged_turn_animation_duration': {'default': 300, 'category': 'read_book'},
     'read_mode': {'default': 'paged', 'category': 'read_book', 'is_local': True},
     'scroll_auto_boundary_delay': {'default': 5, 'category': 'read_book', 'is_local': True},
     'scroll_mouse_boundary_delay': {'default': 0.5, 'category': 'read_book', 'is_local': True},
@@ -85,13 +87,17 @@ all_settings = {
     'tts': {'default': v'{}', 'category': 'read_book', 'is_local': True, 'disallowed_in_profile': True},
     'tts_backend': {'default': v'{}', 'category': 'read_book', 'is_local': True, 'disallowed_in_profile': True},
     'fullscreen_when_opening': {'default': 'auto', 'category': 'read_book', 'is_local': True},
+    'bookmarks_sort': {'default': 'title', 'category': 'read_book', 'is_local': True, 'disallowed_in_profile': True},
     'book_search_mode': {'default': 'contains', 'category': 'read_book', 'is_local': True},
     'book_search_case_sensitive': {'default': False, 'category': 'read_book', 'is_local': True},
     'reverse_page_turn_zones': {'default': False, 'category': 'read_book', 'is_local': True},
     'gesture_overrides': {'default': {}, 'category': 'read_book'},
+    'long_tap_duration': {'default': 750, 'category': 'read_book', 'is_local': True},
     'cite_text_template': {'default': '[{text}]({url})', 'category': 'read_book'},
     'cite_hl_template': {'default': '[{text}]({url})', 'category': 'read_book'},
     'tts_bar_position': {'default': 'float', 'category': 'read_book', 'is_local': False, 'disallowed_in_profile': False},
+    # The name of the reader profile that was last applied or saved, used to allow saving back to it
+    'current_reader_profile': {'default': None, 'category': 'read_book', 'is_local': True, 'disallowed_in_profile': True},
 }
 
 defaults = {}
@@ -311,6 +317,23 @@ def apply_reader_profile(sd, profile):
     apply_profile(sd, profile, filter_func)
 
 
+def current_reader_profile(sd, all_profiles):
+    # Return the name of the current reader profile if it is still present in all_profiles
+    name = sd.get('current_reader_profile')
+    if name and name is not '__default__' and Object.prototype.hasOwnProperty.call(all_profiles, name):
+        return name
+    return None
+
+
+def set_current_reader_profile(sd, name):
+    sd.set('current_reader_profile', None if not name or name is '__default__' else name)
+
+
+def forget_current_reader_profile(sd, name):
+    if sd.get('current_reader_profile') is name:
+        sd.set('current_reader_profile', None)
+
+
 default_interface_data = {
     'username': None,
     'output_format': 'EPUB',
@@ -382,6 +405,8 @@ class UserSessionData(SessionData):
         self.changes = {}
         self.has_changes = False
         self.push_timer_id = None
+        self.pushes_in_flight = 0
+        self.push_callbacks = []
         if saved_data:
             for key in saved_data:
                 if not is_setting_local(key):
@@ -421,11 +446,42 @@ class UserSessionData(SessionData):
             key = key + '-||-' + library_id
         return self.set(key, value)
 
-    def push_to_server(self):
-        if self.has_changes:
-            ajax_send('interface-data/set-session-data', self.changes, def (end_type, xhr, ev):
-                if end_type is not 'load':
-                    console.error('Failed to send session data to server: ' + xhr.error_html)
-            )
+    def push_to_server(self, callback):
+        # Send pending changes to the server immediately. If specified,
+        # callback is called once all changes have been sent, successfully or
+        # not. Only one push is in flight at a time so that the server receives
+        # changes in order.
+        if self.push_timer_id is not None:
+            clearTimeout(self.push_timer_id)
+            self.push_timer_id = None
+        if callback:
+            self.push_callbacks.push(callback)
+        if self.has_changes and self.pushes_in_flight is 0:
+            changes = self.changes
             self.changes = {}
             self.has_changes = False
+            self.pushes_in_flight += 1
+            ajax_send('interface-data/set-session-data', changes, def (end_type, xhr, ev):
+                self.pushes_in_flight -= 1
+                if end_type is 'load':
+                    if self.has_changes:
+                        # Changes made while this push was in flight
+                        self.push_to_server()
+                        return
+                else:
+                    console.error('Failed to send session data to server: ' + xhr.error_html)
+                    # Keep the changes so they are sent with the next push,
+                    # without overwriting newer values
+                    for key in Object.keys(changes):
+                        if not Object.prototype.hasOwnProperty.call(self.changes, key):
+                            self.changes[key] = changes[key]
+                            self.has_changes = True
+                self.run_push_callbacks()
+            )
+        self.run_push_callbacks()
+
+    def run_push_callbacks(self):
+        if self.pushes_in_flight > 0:
+            return
+        for callback in self.push_callbacks.splice(0):
+            callback()

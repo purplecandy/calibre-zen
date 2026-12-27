@@ -11,7 +11,7 @@ from io import BytesIO
 from threading import Thread
 from typing import IO, TYPE_CHECKING, Self, TypedDict, Unpack, overload
 
-from qt.core import QBuffer, QByteArray, QColor, QImage, QImageReader, QImageWriter, QIODevice, QPixmap, Qt, QTransform, qRgba
+from qt.core import QBuffer, QByteArray, QColor, QImage, QImageReader, QImageWriter, QIODevice, QPixmap, Qt, QTransform
 
 from calibre import fit_image, force_unicode
 from calibre.constants import iswindows
@@ -22,6 +22,7 @@ from calibre.utils.imghdr import what
 from calibre.utils.resources import get_image_path as I
 from calibre_extensions import avif as _avif_plugin  # ruff: ignore[unused-import]  registers the AVIF image format with Qt
 from calibre_extensions import imageops
+from calibre_extensions import jxl as _jxl_plugin  # ruff: ignore[unused-import]  registers the JPEG-XL image format with Qt
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -37,12 +38,6 @@ if TYPE_CHECKING:
         png_compression_level: int
         jpeg_optimized: bool
         jpeg_progressive: bool
-
-
-try:
-    from calibre_extensions import jxl as _jxl_plugin  # ruff: ignore[unused-import]  registers the JPEG-XL image format with Qt
-except ImportError:
-    pass  # for people running from source
 
 
 # Utilities {{{
@@ -178,7 +173,7 @@ def image_from_x(x: str | bytes | bytearray | QImage | QPixmap | IO[bytes]) -> Q
     if isinstance(x, str):
         return image_from_path(x)
     if hasattr(x, 'read'):
-        return image_from_data(x.read())  # ty: ignore[call-non-callable]
+        return image_from_data(x.read())  # ty: ignore[not-callable]
     if isinstance(x, (bytes, QImage)):
         return image_from_data(x)
     if isinstance(x, bytearray):
@@ -668,7 +663,7 @@ def run_optimizer(file_path: str, cmd: list[str | bool], as_filter: bool = False
             assert p.stdout is not None
             assert p.stdin is not None
             stderr = p.stderr
-            src = input_data or open(file_path, 'rb')  # ruff: ignore[open-file-with-context-handler]
+            src = input_data or open(file_path, 'rb')  # ruff: ignore[open-file-without-context-manager]
 
             def copy(src: IO[bytes] | ReadOnlyFileBuffer, dest: IO[bytes]) -> None:
                 try:
@@ -802,43 +797,11 @@ def align8to32(bytes: bytes, width: int, mode: str) -> bytes:
     return b''.join(new_data)
 
 
-def convert_PIL_image_to_pixmap(im: PILImage, device_pixel_ratio: float = 1.0) -> QPixmap:
-    data = None
-    colortable = None
-    if im.mode == 'RGBA':
-        fmt = QImage.Format.Format_RGBA8888
-        data = im.tobytes('raw', 'RGBA')
-    elif im.mode == '1':
-        fmt = QImage.Format.Format_Mono
-    elif im.mode == 'L':
-        fmt = QImage.Format.Format_Indexed8
-        colortable = [qRgba(i, i, i, 255) & 0xFFFFFFFF for i in range(256)]
-    elif im.mode == 'P':
-        fmt = QImage.Format.Format_Indexed8
-        palette = im.getpalette() or []
-        colortable = [qRgba(*palette[i : i + 3], 255) & 0xFFFFFFFF for i in range(0, len(palette), 3)]
-    elif im.mode == 'I;16':
-        im = im.point(lambda i: i * 256)
-        fmt = QImage.Format.Format_Grayscale16
-    else:
-        fmt = QImage.Format.Format_RGBX8888
-        data = im.convert('RGBA').tobytes('raw', 'RGBA')
-
-    size = im.size
-    data = data or align8to32(im.tobytes(), size[0], im.mode)
-    qimg = QImage(data, size[0], size[1], fmt)
-    if device_pixel_ratio != 1.0:
-        qimg.setDevicePixelRatio(device_pixel_ratio)
-    if colortable:
-        qimg.setColorTable(colortable)
-    return QPixmap.fromImage(qimg)
-
-
 def read_xmp_from_pil_image(im: PILImage) -> str | bytes:
     fmt = (im.format or '').lower()
     xml: str | bytes = ''
     if fmt == 'jpeg':
-        for segment, content in im.applist:  # ty: ignore[unresolved-attribute]
+        for segment, content in im.applist:  # ty: ignore[missing-attribute]
             if segment == 'APP1':
                 marker, xmp_tags = content.split(b'\x00')[:2]
                 if marker == b'http://ns.adobe.com/xap/1.0/':
@@ -849,7 +812,7 @@ def read_xmp_from_pil_image(im: PILImage) -> str | bytes:
     elif fmt == 'webp':
         xml = im.info.get('xmp', '')
     elif fmt == 'tiff':
-        xml = im.tag_v2.get(700, '')  # ty: ignore[unresolved-attribute]
+        xml = im.tag_v2.get(700, '')  # ty: ignore[missing-attribute]
     return xml
 
 

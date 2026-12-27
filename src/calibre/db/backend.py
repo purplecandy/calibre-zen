@@ -46,6 +46,7 @@ from calibre.db.tables import (
     RatingTable,
     SizeTable,
     UUIDTable,
+    is_safe_file_name,
     read_books_table_columns,
 )
 from calibre.db.utils import atomic_write
@@ -358,7 +359,7 @@ def AumSortedConcatenate() -> tuple[dict[int, str], Callable[..., None], Callabl
 
     def step(ctxt: dict[int, str], ndx: int, author: str | None, sort: str, link: str) -> None:
         if author is not None:
-            ctxt[ndx] = ':::'.join((author, sort, link))  # ruff: ignore[static-join-to-f-string]
+            ctxt[ndx] = ':::'.join((author, sort, link))  # ruff: ignore[unnecessary-str-join]
 
     def finalize(ctxt: dict[int, str]) -> str | None:
         try:
@@ -487,8 +488,10 @@ def update_book_storage_for_book(
 ) -> BookStorageEntry:
     """
     Store entry unless the existing storage for the book is newer. Returns
-    whichever entry is stored after the update.
+    whichever entry is stored after the update. Raises InvalidBookStorage,
+    without changing the stored entry, if entry is not valid.
     """
+    entry = validate_book_storage(entry)
     existing = book_storage_for_book(cursor, book_id, fmt, user_type, user)
     if existing is not None and existing['timestamp'] > entry['timestamp']:
         return existing
@@ -506,6 +509,20 @@ def save_book_storage_to_cursor(cursor: apsw.Connection | apsw.Cursor, entry: Bo
 
 
 # }}}
+
+
+def is_same_open_file(f: BinaryIO, dest: object) -> bool:
+    "Return True if dest is a file object open on the same file as f"
+    if isinstance(dest, tempfile.SpooledTemporaryFile):
+        return False  # calling fileno() would move it to disk, and it cannot be a library file
+    fileno = getattr(dest, 'fileno', None)
+    if fileno is None:
+        return False
+    try:
+        return os.path.samestat(os.fstat(f.fileno()), os.fstat(fileno()))
+    except OSError, ValueError:
+        # In memory streams such as BytesIO have no file descriptor
+        return False
 
 
 class Connection(apsw.Connection):  # {{{
@@ -586,7 +603,7 @@ class Connection(apsw.Connection):  # {{{
 
     def executemany(
         self, statements: str, sequenceofbindings: Iterable[Bindings], *, can_cache: bool = True, prepare_flags: int = 0, explain: int = -1
-    ) -> apsw.Cursor:  # ty: ignore[invalid-return-type]
+    ) -> apsw.Cursor:  # ty: ignore[invalid-implicit-return]
         with self:  # Disable autocommit mode, for performance
             return self.cursor().executemany(statements, sequenceofbindings, can_cache=can_cache, prepare_flags=prepare_flags, explain=explain)
 
@@ -683,11 +700,11 @@ def write_stream_to_format_file(stream: IO[bytes], dest: str) -> int:
 
 def open_with_retry(path: str, retry_pause: float) -> BinaryIO:
     try:
-        f = open(path, 'rb')  # ruff: ignore[open-file-with-context-handler]
+        f = open(path, 'rb')  # ruff: ignore[open-file-without-context-manager]
     except OSError:
         if iswindows:
             time.sleep(retry_pause)
-        f = open(path, 'rb')  # ruff: ignore[open-file-with-context-handler]
+        f = open(path, 'rb')  # ruff: ignore[open-file-without-context-manager]
     return f
 
 
@@ -844,6 +861,7 @@ class DB:
         defs = self.prefs.defaults
         defs['gui_restriction'] = defs['cs_restriction'] = ''
         defs['categories_using_hierarchy'] = []
+        defs['categories_hierarchy_separators'] = {}
         defs['column_color_rules'] = []
         defs['column_icon_rules'] = []
         defs['cover_grid_icon_rules'] = []
@@ -1099,7 +1117,7 @@ class DB:
                 x = [y.decode(preferred_encoding, 'replace') if not isinstance(y, str) else y for y in x]
                 return [normalize_whitespace(y) for y in x]
             else:
-                return x if x is None or isinstance(x, str) else x.decode(preferred_encoding, 'replace')  # ty: ignore[unresolved-attribute]
+                return x if x is None or isinstance(x, str) else x.decode(preferred_encoding, 'replace')  # ty: ignore[missing-union-attribute]
 
         def adapt_datetime(x: str | bytes | datetime | None, d: CustomColumnData) -> datetime | None:
             if isinstance(x, (str, bytes)):
@@ -1550,7 +1568,7 @@ class DB:
             self.reopen(force=True)
             return self.conn.cursor().execute(sql, bindings)
 
-    def executemany(self, sql: str, sequence_of_bindings: Iterable[Bindings]) -> apsw.Cursor:  # ty: ignore[invalid-return-type]
+    def executemany(self, sql: str, sequence_of_bindings: Iterable[Bindings]) -> apsw.Cursor:  # ty: ignore[invalid-implicit-return]
         try:
             with self.conn:  # Disable autocommit mode, for performance
                 return self.conn.cursor().executemany(sql, sequence_of_bindings)
@@ -1599,6 +1617,8 @@ class DB:
             self.execute('UPDATE custom_columns SET name=? WHERE id=?', (name, num))
             changed = True
         if label is not None:
+            if label.endswith('_index'):
+                raise ValueError(_('The label must not end with _index, as such names are reserved for the index of a series column'))
             old_label = cast('str | None', self.conn.get('SELECT label FROM custom_columns WHERE id=?', (num,), all=False))
             self.execute('UPDATE custom_columns SET label=? WHERE id=?', (label, num))
             changed = True
@@ -1615,7 +1635,7 @@ class DB:
         return changed
 
     def create_custom_column(
-        self, label: str, name: str, datatype: str, is_multiple: bool, editable: bool = True, display: JSONDict | None = None
+        self, label: str, name: str, datatype: str, is_multiple: bool, editable: bool = True, display: Mapping[str, object] | None = None
     ) -> int:  # {{{
         import re
 
@@ -1625,6 +1645,8 @@ class DB:
             raise ValueError(_('No label was provided'))
         if re.match(r'^\w*$', label) is None or not label[0].isalpha() or label.lower() != label:
             raise ValueError(_('The label must contain only lower case letters, digits and underscores, and start with a letter'))
+        if label.endswith('_index'):
+            raise ValueError(_('The label must not end with _index, as such names are reserved for the index of a series column'))
         if datatype not in CUSTOM_DATA_TYPES:
             raise ValueError(f'{datatype!r} is not a supported data type')
         normalized = datatype not in ('datetime', 'comments', 'int', 'bool', 'float', 'composite')
@@ -2153,13 +2175,15 @@ class DB:
         elif os.access(path, os.R_OK):
             with open_with_retry(path, 0.2) as f:
                 if hasattr(dest, 'write'):
+                    if is_same_open_file(f, dest):
+                        return False
                     if report_file_size is not None:
                         f.seek(0, os.SEEK_END)
                         report_file_size(f.tell())
                         f.seek(0)
                     shutil.copyfileobj(f, dest)  # ty: ignore[invalid-argument-type]
                     if hasattr(dest, 'flush'):
-                        dest.flush()  # ty: ignore[call-non-callable]
+                        dest.flush()  # ty: ignore[not-callable]
                     return True
                 elif dest and not samefile(dest, path):
                     if use_hardlink:
@@ -2226,9 +2250,9 @@ class DB:
         if callable(getattr(data, 'save', None)):
             from calibre.gui2 import pixmap_to_data
 
-            data = pixmap_to_data(data)
+            data = pixmap_to_data(cast('QImage | QPixmap', data))
         elif callable(getattr(data, 'read', None)):
-            data = data.read()  # ty: ignore[unresolved-attribute]
+            data = data.read()  # ty: ignore[missing-union-attribute]
         if data is None:
             if os.path.exists(path):
                 try:
@@ -2285,7 +2309,7 @@ class DB:
                     f.seek(0)
                 shutil.copyfileobj(f, dest)  # ty: ignore[invalid-argument-type]
             if hasattr(dest, 'flush'):
-                dest.flush()  # ty: ignore[call-non-callable]
+                dest.flush()  # ty: ignore[not-callable]
         elif dest:
             if samefile(dest, path):
                 if not self.is_case_sensitive and path != dest:
@@ -2326,6 +2350,8 @@ class DB:
         current_name: str | None,
         mtime: float | None = None,
     ) -> tuple[int, str]:
+        if fmt and not is_safe_file_name('x.' + fmt):
+            raise ValueError(f'Invalid format: {fmt!r}')
         fmt = ('.' + fmt.lower()) if fmt else ''
         fname = self.construct_file_name(book_id, title, author, len(fmt))
         path = os.path.join(self.library_path, path)
@@ -2498,12 +2524,13 @@ class DB:
         self, book_id: int, book_path: str, formats_field: FormatsField, yield_paths: bool = False, pattern: str = ''
     ) -> Iterator[tuple[str, str | BinaryIO, os.stat_result]]:
         known_files = {COVER_FILE_NAME, METADATA_FILE_NAME}
-        if '/' not in pattern:
-            for fmt in cast('tuple[str, ...]', formats_field.for_book(book_id, default_value=())):
-                fname = formats_field.format_fname(book_id, fmt)
-                fpath = self.format_abspath(book_id, fmt, fname, book_path, do_file_rename=False)
-                if fpath:
-                    known_files.add(os.path.basename(fpath))
+        # Always exclude the format files, even when pattern contains a
+        # slash, as patterns such as **/*.txt can match top level files
+        for fmt in cast('tuple[str, ...]', formats_field.for_book(book_id, default_value=())):
+            fname = formats_field.format_fname(book_id, fmt)
+            fpath = self.format_abspath(book_id, fmt, fname, book_path, do_file_rename=False)
+            if fpath:
+                known_files.add(os.path.basename(fpath))
         full_book_path = os.path.abspath(os.path.join(self.library_path, book_path))
         if pattern:
             from pathlib import Path
@@ -2546,8 +2573,11 @@ class DB:
                             yield relpath, src, stat_result
 
     def remove_extra_files(self, book_path: str, relpaths: Iterable[str], permanent: bool) -> dict[str, Exception | None]:
+        from calibre.utils.recycle_bin import can_recycle, recycle
+
         bookdir = os.path.join(self.library_path, book_path)
         errors: dict[str, Exception | None] = {}
+        permanent = permanent or not can_recycle or recycle is None
         for relpath in relpaths:
             try:
                 path = path_from_root(bookdir, relpath, case_sensitive=self.is_case_sensitive)
@@ -2565,8 +2595,6 @@ class DB:
                         time.sleep(1)
                         os.remove(make_long_path_useable(path))
                 else:
-                    from calibre.utils.recycle_bin import recycle
-
                     assert recycle is not None
                     recycle(make_long_path_useable(path))
             except Exception as e:
@@ -2934,7 +2962,7 @@ class DB:
     def book_storage_for_book(self, book_id: int, fmt: str, user_type: str, user: str) -> BookStorageEntry | None:
         return book_storage_for_book(self.conn, book_id, fmt, user_type, user)
 
-    def update_book_storage_for_book(self, book_id: int, fmt: str, entry: BookStorageEntry, user_type: str, user: str) -> BookStorageEntry:  # ty: ignore[invalid-return-type]
+    def update_book_storage_for_book(self, book_id: int, fmt: str, entry: BookStorageEntry, user_type: str, user: str) -> BookStorageEntry:  # ty: ignore[invalid-implicit-return]
         with self.conn:
             return update_book_storage_for_book(self.conn.cursor(), book_id, fmt, entry, user_type, user)
 
@@ -3188,7 +3216,7 @@ class DB:
         for (count,) in self.execute(
             '''
                  SELECT count(id) FROM annotations
-                 WHERE book=? AND json_extract(annot_data, '$.removed') IS NULL
+                 WHERE book=? AND COALESCE(json_extract(annot_data, '$.removed'), 0) = 0
                  ''',
             (book_id,),
         ):
@@ -3225,7 +3253,7 @@ class DB:
                 except Exception:
                     pass
 
-    def has_conversion_options(self, ids: Iterable[int], fmt: str = 'PIPE') -> bool:  # ty: ignore[invalid-return-type]
+    def has_conversion_options(self, ids: Iterable[int], fmt: str = 'PIPE') -> bool:  # ty: ignore[invalid-implicit-return]
         ids = frozenset(ids)
         with self.conn:
             self.execute('DROP TABLE IF EXISTS conversion_options_temp; CREATE TEMP TABLE conversion_options_temp (id INTEGER PRIMARY KEY);')

@@ -554,19 +554,12 @@ class HTMLConverter:
                     if classname in self.pseudo_css:
                         pprop.update(self.pseudo_css[classname])
         if tag.has_attr('id') and tag['id'] in self.css:
-            prop.update(self.css[cast('str', tag['id'])])
+            prop.update(self.css[tag['id']])
         if tag.has_attr('style'):
             prop.update(self.parse_style_properties(cast('str', tag['style'])))
         return prop, pprop
 
     def parse_file(self, soup: bs4.BeautifulSoup) -> TocTarget:
-        def get_valid_block(page: Page) -> TocTarget | None:
-            for item in page.contents:
-                if isinstance(item, (Canvas, TextBlock, ImageBlock, RuledLine)):
-                    if isinstance(item, TextBlock) and not item.contents:
-                        continue
-                    return item
-
         if not self.current_page:
             self.current_page = self.book.create_page()
         self.current_block = self.book.create_text_block()
@@ -1074,7 +1067,7 @@ class HTMLConverter:
         if self.autorotation and width > pwidth and width > height:
             pt = PersistentTemporaryFile(suffix='_html2lrf_rotated_image_.' + encoding.lower())
             try:
-                im = im.rotate(90)
+                im = im.rotate(90, expand=True)
                 im.save(pt.name, encoding)
                 path = pt.name
                 self.rotated_images[path] = pt
@@ -1151,9 +1144,9 @@ class HTMLConverter:
             tag_css.pop('page-break-after')
         if (
             # force_page_break_attr is [tag name pattern, attribute name, attribute value pattern]
-            self.force_page_break_attr[0].match(tagname)  # ty: ignore[unresolved-attribute]
+            self.force_page_break_attr[0].match(tagname)  # ty: ignore[missing-union-attribute]
             and tag.has_attr(self.force_page_break_attr[1])  # ty: ignore[invalid-argument-type]
-            and self.force_page_break_attr[2].match(tag[self.force_page_break_attr[1]])  # ty: ignore[unresolved-attribute, invalid-argument-type, no-matching-overload]
+            and self.force_page_break_attr[2].match(tag[self.force_page_break_attr[1]])  # ty: ignore[invalid-argument-type, no-matching-overload, missing-union-attribute]
         ) or self.force_page_break.match(tagname):
             self.end_page()
             self.page_break_found = True
@@ -1225,7 +1218,7 @@ class HTMLConverter:
 
     def font_properties(self, css: CSSProps) -> tuple[dict[str, AttrValue], str, str | None]:
         """
-        Convert the font propertiess in css to the Xylog equivalents. If the CSS
+        Convert the font properties in css to the Xylog equivalents. If the CSS
         does not contain a particular font property, the default from self.book.defaultTextStyle
         is used. Assumes 1em = 10pt
         @return: dict, key, variant. The dict contains the Xlog equivalents. key indicates
@@ -1559,8 +1552,8 @@ class HTMLConverter:
             pass
         if not self.disable_chapter_detection and (
             # chapter_attr is [tag name pattern, attribute name, attribute value pattern]
-            self.chapter_attr[0].match(tagname)  # ty: ignore[unresolved-attribute]
-            and (self.chapter_attr[1].lower() == 'none' or (tag.has_attr(self.chapter_attr[1]) and self.chapter_attr[2].match(tag[self.chapter_attr[1]])))  # ty: ignore[unresolved-attribute, invalid-argument-type, no-matching-overload]
+            self.chapter_attr[0].match(tagname)  # ty: ignore[missing-union-attribute]
+            and (self.chapter_attr[1].lower() == 'none' or (tag.has_attr(self.chapter_attr[1]) and self.chapter_attr[2].match(tag[self.chapter_attr[1]])))  # ty: ignore[invalid-argument-type, no-matching-overload, missing-union-attribute]
         ):
             self.log.debug(f'Detected chapter {tagname}')
             self.end_page()
@@ -1624,7 +1617,7 @@ class HTMLConverter:
             elif tagname in ['style', 'link']:
                 ncss, npcss = {}, {}
                 if tagname == 'style':
-                    text = ''.join([str(i) for i in tag.findAll(text=True)])  # ty: ignore[missing-argument, unknown-argument] bs4 types findAll() as taking one positional argument
+                    text = ''.join([str(i) for i in tag.find_all(string=True)])
                     css, pcss = self.parse_css(text)
                     ncss.update(css)
                     npcss.update(pcss)

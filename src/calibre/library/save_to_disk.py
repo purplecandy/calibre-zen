@@ -66,7 +66,10 @@ FORMAT_ARG_DESCS = {
     'author_sort': _('The author sort string. To use only the first letter of the name use {author_sort[0]}'),
     'tags': _('The tags'),
     'series': _('The series'),
-    'series_index': _('The series number. To get leading zeros use {series_index:0>3s} or {series_index:>3s} for leading spaces'),
+    'series_index': _(
+        'The series number. To get leading zeros use {series_index:0>3s}. Padding with spaces is not useful,'
+        ' as consecutive spaces are collapsed and leading spaces are removed in file names.'
+    ),
     'rating': _('The rating'),
     'isbn': _('The ISBN'),
     'publisher': _('The publisher'),
@@ -127,7 +130,11 @@ def config(defaults: str | None = None) -> Config | StringConfig:
     x(
         'formats',
         default='all',
-        help=_('Comma separated list of formats to save for each book. By default all available formats are saved.'),
+        help=_(
+            'Comma separated list of formats to save for each book. By default all available formats are saved.'
+            ' Formats that a book does not have are skipped, no conversion is done. The cover, metadata and extra'
+            ' files of the book are still saved even if it has none of the specified formats.'
+        ),
     )
     x(
         'template',
@@ -175,7 +182,14 @@ def config(defaults: str | None = None) -> Config | StringConfig:
     )
     x('to_lowercase', default=False, help=_('Convert paths to lowercase.'))
     x('replace_whitespace', default=False, help=_('Replace whitespace with underscores.'))
-    x('single_dir', default=False, help=_('Save into a single folder, ignoring the template folder structure'))
+    x(
+        'single_dir',
+        default=False,
+        help=_(
+            'Save into a single folder, ignoring the template folder structure. Any data files'
+            ' associated with a book are saved into a sub-folder with the same name as the book files.'
+        ),
+    )
     x('save_extra_files', default=True, help=_('Save any data files associated with the book when saving the book'))
     return c
 
@@ -279,7 +293,7 @@ def get_component_metadata(template: str, mi: Metadata, book_id: object, timefmt
                 if key + '_index' in format_args:
                     format_args[key + '_index'] = fmt_sidx(cast('float', format_args[key + '_index']))
             elif cm['datatype'] == 'datetime':
-                format_args[key] = strftime(timefmt, as_local_time(format_args[key]).timetuple())  # ty: ignore[unresolved-attribute]
+                format_args[key] = strftime(timefmt, as_local_time(format_args[key]).timetuple())  # ty: ignore[missing-attribute]
             elif cm['datatype'] == 'bool':
                 format_args[key] = _('yes') if format_args[key] else _('no')
             elif cm['datatype'] == 'rating':
@@ -425,9 +439,11 @@ def do_save_book_to_disk(
         dirpath = os.path.dirname(base_path)
         os.makedirs(dirpath, exist_ok=True)
         cdata = None
-        if opts.save_cover:
+        if opts.save_cover or opts.update_metadata:
+            # The cover is also needed to update the metadata in the saved
+            # files, as is done when saving from the GUI
             cdata = db.cover(book_id)
-            if cdata:
+            if cdata and opts.save_cover:
                 cpath = base_path + '.jpg'
                 with open(make_long_path_useable(cpath), 'wb') as f:
                     f.write(cdata)
@@ -442,8 +458,12 @@ def do_save_book_to_disk(
         mi.cover, mi.pubdate, mi.timestamp = originals
 
     if extra_files and opts.save_extra_files:
+        # When saving into a single folder, put the data files of each book
+        # into their own folder so that same named data files from different
+        # books do not overwrite each other
+        data_root = os.path.join(dirpath, base_name) if opts.single_dir else dirpath
         for relpath in extra_files:
-            data_dest_path = os.path.abspath(os.path.join(dirpath, relpath))
+            data_dest_path = os.path.abspath(os.path.join(data_root, relpath))
             try:
                 db.copy_extra_file_to(book_id, relpath, data_dest_path)
             except FileNotFoundError:
@@ -512,7 +532,7 @@ def save_to_disk(
             failed, id, title = save_book_to_disk(x, db, root, opts, length)
             tb = _('Requested formats not available')
         except Exception:
-            failed, id, title = True, x, db.title(x, index_is_id=True)  # ty: ignore[unresolved-attribute] legacy getter added dynamically in calibre.db.legacy
+            failed, id, title = True, x, db.title(x, index_is_id=True)
             tb = traceback.format_exc()
         if failed:
             failures.append((id, title, tb))

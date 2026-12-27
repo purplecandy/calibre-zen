@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     import unittest
     from collections.abc import Callable, Sequence
     from optparse import OptionContainer
-    from types import TracebackType
 
     from calibre.utils.config import OptionParser
 
@@ -29,11 +28,9 @@ plugin_dir = os.path.join(config_dir, 'plugins')
 
 class Prefs(Protocol):
     def set(self, key: str, val: Any) -> None: ...  # ruff: ignore[any-type]
-    def get(self, key: str) -> Any: ...  # ruff: ignore[any-type]
+    def get(self, key: str, /) -> Any: ...  # ruff: ignore[any-type]
     def __getitem__(self, key: str) -> Any: ...  # ruff: ignore[any-type]
     def __setitem__(self, key: str, val: Any) -> None: ...  # ruff: ignore[any-type]
-    def __enter__(self) -> None: ...
-    def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None) -> bool | None: ...
 
 
 def parse_old_style(src: str | bytes) -> dict[str, Any]:
@@ -70,7 +67,7 @@ def to_json(obj: object) -> dict[str, object] | str | int:
     if isinstance(obj, bytes):
         return obj.decode('utf-8')
     if hasattr(obj, 'toBase64'):  # QByteArray
-        return {'__class__': 'bytearray', '__value__': bytes(obj.toBase64()).decode('ascii')}  # ty: ignore[call-non-callable]
+        return {'__class__': 'bytearray', '__value__': bytes(obj.toBase64()).decode('ascii')}  # ty: ignore[not-callable]
     v = getattr(obj, 'value', None)
     if isinstance(v, int):  # Possibly an enum with integer values like all the Qt enums
         return v
@@ -215,8 +212,6 @@ class OptionValues:
 
 
 class OptionSet:
-    OVERRIDE_PAT = re.compile(r'#{3,100} Override Options #{15}(.*?)#{3,100} End Override #{3,100}', re.DOTALL | re.IGNORECASE)
-
     def __init__(self, description: str = '') -> None:
         self.description = description
         self.defaults: dict[str, Any] = {}
@@ -358,12 +353,6 @@ class OptionSet:
 
         return parser
 
-    def get_override_section(self, src: str) -> str:
-        match = self.OVERRIDE_PAT.search(src)
-        if match:
-            return match.group()
-        return ''
-
     def parse_string(self, src: str | bytes | None) -> OptionValues:
         options = {}
         if src:
@@ -447,7 +436,7 @@ def read_data(file_path: str) -> bytes:
         with open(file_path, 'rb') as f:
             return f.read()
 
-    return retry_on_fail(r)  # ty: ignore[invalid-return-type]
+    return retry_on_fail(r)  # ty: ignore[invalid-explicit-return]
 
 
 def commit_data(file_path: str, data: bytes, permissions: int = 0o666) -> None:
@@ -588,7 +577,7 @@ class ConfigProxy:
         return self.__config.set(key, val)
 
     def help(self, key: str) -> str | None:
-        return self.__config.get_option(key).help  # ty: ignore[unresolved-attribute]
+        return self.__config.get_option(key).help  # ty: ignore[missing-union-attribute]
 
 
 @overload

@@ -71,6 +71,7 @@ class PreferencesAction(InterfaceAction):
             if p.category_order != current_cat:
                 current_cat = p.category_order
                 cm = pm.addMenu(p.gui_category.replace('&', '&&'))
+                assert cm is not None
                 cm.setIcon(config_icon)
             self.action_map[p.name] = self.create_menu_action(
                 cm,
@@ -90,7 +91,7 @@ class PreferencesAction(InterfaceAction):
         if d.do_restart:
             self.gui.quit(restart=True)
 
-    def do_config(self, checked=False, initial_plugin=None, close_after_initial=False) -> None:
+    def do_config(self, checked: bool = False, initial_plugin: tuple[str | None, ...] | None = None, close_after_initial: bool = False) -> None:
         if self.gui.job_manager.has_jobs():
             d = error_dialog(self.gui, _('Cannot configure'), _('Cannot configure while there are running jobs.'))
             d.exec()
@@ -106,8 +107,8 @@ class PreferencesAction(InterfaceAction):
         if d.do_restart:
             self.gui.quit(restart=True)
 
-    def debug_restart(self, *args) -> None:
+    def debug_restart(self, *args: object) -> None:
         self.gui.quit(restart=True, debug_on_restart=True)
 
-    def no_plugins_restart(self, *args) -> None:
+    def no_plugins_restart(self, *args: object) -> None:
         self.gui.quit(restart=True, no_plugins_on_restart=True)

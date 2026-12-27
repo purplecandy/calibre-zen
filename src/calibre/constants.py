@@ -33,7 +33,7 @@ zen_version = '0.5.0'
 # title, the Store listing. __appname__ stays the identity: config directory,
 # lock, socket, executable and PATH names.
 zen_display_name = 'Calibre Zen'
-numeric_version = (9, 18, 0)
+numeric_version = (9, 21, 0)
 __version__ = '.'.join(map(str, numeric_version))
 git_version = None
 __author__ = 'Kovid Goyal <kovid@kovidgoyal.net>'
@@ -234,7 +234,7 @@ class DeVendorLoader(Loader):
     def create_module(self, spec: ModuleSpec) -> ModuleType:
         return self.aliased_module
 
-    def exec_module(self, module: ModuleType) -> ModuleType:  # ty: ignore[invalid-method-override]
+    def exec_module(self, module: ModuleType) -> ModuleType:  # ty: ignore[incompatible-method-override]
         return module
 
     def __repr__(self) -> str:
@@ -310,8 +310,8 @@ class ExtensionsImporter:
             'hunspell',
             '_patiencediff_c',
             'bzzdec',
+            'djvudec',
             'matcher',
-            'tokenizer',
             'certgen',
             'sqlite_extension',
             'uchardet',

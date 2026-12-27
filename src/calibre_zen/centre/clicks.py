@@ -44,7 +44,7 @@ _installed = False
 def rewrite(raw: str) -> str:
     "calibre's default tweaks text, with our default for the one tweak."
     return raw.replace(f"{TWEAK} = '{UPSTREAM}'", f"{TWEAK} = '{OURS}'").replace(
-        f'# Default: {UPSTREAM}.\n# Example: {TWEAK} =', f'# Default: {OURS}.\n# Example: {TWEAK} ='
+        f'# Default: {UPSTREAM} for double clicks', f'# Default: {OURS} for double clicks'
     )
 
 

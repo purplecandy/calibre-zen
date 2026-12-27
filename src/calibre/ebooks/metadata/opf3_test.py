@@ -17,6 +17,7 @@ from calibre.ebooks.metadata.opf3 import (  # ruff: ignore[unused-import]
     ensure_prefix,
     expand_prefix,
     parse_prefixes,
+    properties_for_id,
     read_authors,
     read_book_producers,
     read_comments,
@@ -55,6 +56,7 @@ from calibre.ebooks.metadata.opf3 import (  # ruff: ignore[unused-import]
     set_title,
     set_user_categories,
     set_user_metadata,
+    set_uuid,
 )
 
 # This import is needed to prevent a test from running slowly
@@ -129,10 +131,31 @@ class TestOPF3(unittest.TestCase):
         root = self.get_opf(metadata=idt('i:1', iid='uid') + idt('r:1') + idt('o:1'))
         set_identifiers(root, read_prefixes(root), default_refines, {'i': '2', 'o': '2'}, force_identifiers=True)
         self.ae({'i': ['2', '1'], 'o': ['2']}, ri(root))
+        # removing the last non-package identifier
+        root = self.get_opf(metadata=idt('i:1', iid='uid') + idt('isbn:9780306406157'))
+        mi = read_metadata(root)
+        mi.set_identifiers({})
+        apply_metadata(root, mi, force_identifiers=True)
+        self.ae({'i': ['1']}, ri(root))
+        root = self.get_opf(metadata=idt('i:1', iid='uid') + idt('isbn:9780306406157'))
+        mi = read_metadata(root)
+        mi.set_identifiers({})
+        apply_metadata(root, mi)
+        self.ae({'i': ['1'], 'isbn': ['9780306406157']}, ri(root))
         root = self.get_opf(metadata=idt('i:1', iid='uid') + idt('r:1') + idt('o:1'))
         set_application_id(root, {}, default_refines, 'y')
         mi = read_metadata(root)
         self.ae(mi.application_id, 'y')
+        # no duplicate when the package identifier already has the value
+        root = self.get_opf(metadata=idt('uuid:x', iid='uid') + idt('uuid:x'))
+        set_uuid(root, {}, default_refines, 'x')
+        self.ae({'uuid': ['x']}, ri(root))
+        root = self.get_opf(metadata=idt('urn:uuid:x', iid='uid'))
+        set_uuid(root, {}, default_refines, 'x')
+        self.ae({'uuid': ['x']}, ri(root))
+        set_uuid(root, {}, default_refines, 'y')
+        self.ae({'uuid': ['y', 'x']}, ri(root))
+        self.ae(read_metadata(root).uuid, 'y')
 
     # }}}
 
@@ -153,6 +176,51 @@ class TestOPF3(unittest.TestCase):
         self.ae(rt(root), 'x xx')
         self.ae(read_title_sort(root, read_prefixes(root), read_refines(root)), 'sorted')
         self.ae(st(root, 'abc'), 'abc')
+
+        def titles(root: _Element) -> list[tuple[str | None, str | None]]:
+            refines = read_refines(root)
+            return [(t.text, properties_for_id(t.get('id'), refines).get('title-type')) for t in XPath('//dc:title')(root)]
+
+        # Without a title marked as main, titles marked as subtitles are not used as the main title
+        sub = "<dc:title id='{0}'>{1}</dc:title><meta refines='#{0}' property='title-type'>subtitle</meta>"
+        root = self.get_opf(sub.format('t', 'xxx') + "<dc:title id='u'>yyy</dc:title>")
+        self.ae(rt(root), 'yyy: xxx')
+        self.ae(st(root, 'abc'), 'abc')
+        self.ae(titles(root), [('abc', 'main')])
+        # All subtitles are removed when setting the title
+        root = self.get_opf(sub.format('t', 'xxx') + "<dc:title id='u'>yyy</dc:title>" + sub.format('v', 'zzz'))
+        self.ae(rt(root), 'yyy: xxx')
+        self.ae(st(root, 'abc'), 'abc')
+        self.ae(titles(root), [('abc', 'main')])
+        root = self.get_opf(
+            "<dc:title id='u'>yyy</dc:title><meta refines='#u' property='title-type'>main</meta>" + sub.format('t', 'xxx') + sub.format('v', 'zzz')
+        )
+        self.ae(rt(root), 'yyy: xxx')
+        self.ae(st(root, 'abc'), 'abc')
+        self.ae(titles(root), [('abc', 'main')])
+        # When all titles are subtitles the first is used as the main title
+        root = self.get_opf(sub.format('t', 'xxx') + sub.format('v', 'zzz'))
+        self.ae(rt(root), 'xxx: zzz')
+        self.ae(st(root, 'abc'), 'abc')
+        self.ae(titles(root), [('abc', 'main')])
+        # Without a title marked as main, untyped titles are preferred, then expanded, then other types
+        typed = "<dc:title id='{0}'>{1}</dc:title><meta refines='#{0}' property='title-type'>{2}</meta>"
+        root = self.get_opf(sub.format('t', 'xxx') + typed.format('c', 'Series', 'collection'))
+        self.ae(rt(root), 'Series: xxx')
+        root = self.get_opf(sub.format('t', 'xxx') + typed.format('s', 'Short', 'short') + typed.format('e', 'Full', 'expanded'))
+        self.ae(rt(root), 'Full: xxx')
+        self.ae(st(root, 'abc'), 'abc')
+        self.ae(titles(root), [('Short', 'short'), ('abc', 'main')])
+        root = self.get_opf(typed.format('c', 'Series', 'collection') + typed.format('e', 'Full', 'expanded') + "<dc:title id='u'>yyy</dc:title>")
+        self.ae(rt(root), 'yyy')
+        # An explicit main title always wins
+        root = self.get_opf(typed.format('c', 'Series', 'collection') + typed.format('m', 'Main', 'main'))
+        self.ae(rt(root), 'Main')
+        # Untyped titles other than the main title are kept
+        root = self.get_opf("<dc:title id='u'>yyy</dc:title><dc:title id='w'>www</dc:title>" + sub.format('t', 'xxx'))
+        self.ae(rt(root), 'yyy: xxx')
+        self.ae(st(root, 'abc'), 'abc')
+        self.ae(titles(root), [('abc', 'main'), ('www', None)])
 
     # }}}
 
@@ -622,6 +690,12 @@ class TestOPF3(unittest.TestCase):
         self.assertEqual(mi2.get('#tags'), nmi.get('#tags'))
         self.assertEqual(mi2.get('#commetns'), nmi.get('#commetns'))
         self.assertEqual(0, nmi.get('#number'))
+        # Only the null fields in null_fields are removed
+        self.assertTrue(mi2.get('#tags'))
+        apply_metadata(root, mi3, null_fields=('tags',))
+        nmi = read_metadata(root)
+        self.assertFalse(nmi.tags)
+        self.assertEqual(mi2.get('#tags'), nmi.get('#tags'))
         apply_metadata(root, mi3, apply_null=True)
         nmi = read_metadata(root)
         self.assertFalse(nmi.tags)

@@ -55,9 +55,10 @@ class PDFOutput(OutputFormatPlugin):
             recommended_value='letter',
             level=OptionRecommendation.LOW,
             choices=PAPER_SIZES,
-            help=_('The size of the paper. This size will be overridden when a non default output profile is used. Default is letter. Choices are {}').format(
-                ', '.join(PAPER_SIZES)
-            ),
+            help=_(
+                'The size of the paper. This size will be overridden by a valid custom size or, when the option to use the'
+                ' page size of the output profile is enabled, by the size of a non default output profile. Default is letter. Choices are {}'
+            ).format(', '.join(PAPER_SIZES)),
         ),
         OptionRecommendation(
             name='custom_size',
@@ -94,7 +95,15 @@ class PDFOutput(OutputFormatPlugin):
             recommended_value='serif',
             help=_('The type of font family used to render font for which no font family is specified.'),
         ),
-        OptionRecommendation(name='pdf_default_font_size', recommended_value=20, help=_('The default font size (in pixels)')),
+        OptionRecommendation(
+            name='pdf_default_font_size',
+            recommended_value=20,
+            help=_(
+                'The default font size (in pixels). When the base font size in the Look & feel section is zero,'
+                ' this is used as the base font size, i.e. the size of the bulk of the text in the document.'
+                ' When the base font size is set, it is used for the text instead.'
+            ),
+        ),
         OptionRecommendation(
             name='pdf_mono_font_size',
             recommended_value=16,
@@ -117,7 +126,7 @@ class PDFOutput(OutputFormatPlugin):
             name='pdf_page_numbers',
             recommended_value=False,
             help=_(
-                'Add page numbers to the bottom of every page in the generated PDF file. If you '
+                'Add page numbers to the bottom of every page in the generated PDF file, except the cover. If you '
                 'specify a footer template, it will take precedence '
                 'over this option.'
             ),
@@ -128,6 +137,7 @@ class PDFOutput(OutputFormatPlugin):
             help=_(
                 'An HTML template used to generate %s on every page.'
                 ' The strings _PAGENUM_, _TITLE_, _AUTHOR_ and _SECTION_ will be replaced by their current values.'
+                ' The cover page, if any, is skipped and not counted, so the first page after it is page 1.'
             )
             % _('footers'),
         ),
@@ -137,6 +147,7 @@ class PDFOutput(OutputFormatPlugin):
             help=_(
                 'An HTML template used to generate %s on every page.'
                 ' The strings _PAGENUM_, _TITLE_, _AUTHOR_ and _SECTION_ will be replaced by their current values.'
+                ' The cover page, if any, is skipped and not counted, so the first page after it is page 1.'
             )
             % _('headers'),
         ),
@@ -153,7 +164,11 @@ class PDFOutput(OutputFormatPlugin):
             name='pdf_page_margin_left',
             recommended_value=72.0,
             level=OptionRecommendation.LOW,
-            help=_('The size of the left page margin, in pts. Default is 72pt. Overrides the common left page margin setting.'),
+            help=_(
+                'The size of the left page margin, in pts. Default is 72pt. Overrides the common left page margin setting, unless set to zero.'
+                ' Note that the common left margin is still applied to the body of the text, in addition to this page margin.'
+                ' To have only this page margin, set the common left margin to zero.'
+            ),
         ),
         OptionRecommendation(
             name='pdf_page_margin_top',
@@ -165,7 +180,11 @@ class PDFOutput(OutputFormatPlugin):
             name='pdf_page_margin_right',
             recommended_value=72.0,
             level=OptionRecommendation.LOW,
-            help=_('The size of the right page margin, in pts. Default is 72pt. Overrides the common right page margin setting, unless set to zero.'),
+            help=_(
+                'The size of the right page margin, in pts. Default is 72pt. Overrides the common right page margin setting, unless set to zero.'
+                ' Note that the common right margin is still applied to the body of the text, in addition to this page margin.'
+                ' To have only this page margin, set the common right margin to zero.'
+            ),
         ),
         OptionRecommendation(
             name='pdf_page_margin_bottom',
@@ -214,6 +233,10 @@ class PDFOutput(OutputFormatPlugin):
             help=_('Do not insert the book cover as an image at the start of the document. If you use this option, the book cover will be discarded.'),
         ),
     }
+
+    def renderer_base_font_size(self, opts: Values) -> float | None:
+        # The default font size of the HTML renderer, converted from px to pt
+        return float(opts.pdf_default_font_size) * 0.75
 
     def specialize_options(self, log: Log, opts: Values, input_fmt: str) -> None:
         # Ensure Qt is setup to be used with WebEngine
@@ -275,7 +298,7 @@ class PDFOutput(OutputFormatPlugin):
 
     def process_fonts(self) -> None:
         """Make sure all fonts are embeddable"""
-        from css_parser.css import CSSStyleSheet
+        from kgcss import FontFaceRule, Stylesheet, iter_urls
 
         from calibre.ebooks.oeb.base import urlnormalize
         from calibre.utils.fonts.utils import remove_embed_restriction
@@ -283,14 +306,13 @@ class PDFOutput(OutputFormatPlugin):
         processed = set()
         for item in list(self.oeb.manifest):
             sheet = item.data
-            if not isinstance(sheet, CSSStyleSheet):
+            if not isinstance(sheet, Stylesheet):
                 continue
-            for i, rule in enumerate(sheet.cssRules):
-                if rule.type == rule.FONT_FACE_RULE:
-                    try:
-                        s = rule.style
-                        src = s.getProperty('src').propertyValue[0].uri
-                    except Exception:
+            for rule in sheet.rules:
+                if isinstance(rule, FontFaceRule):
+                    # The font file, local() fonts have no URL
+                    src = next(iter_urls(rule), None)
+                    if src is None:
                         continue
                     path = item.abshref(src)
                     ff = self.oeb.manifest.hrefs.get(urlnormalize(path), None)
@@ -309,7 +331,7 @@ class PDFOutput(OutputFormatPlugin):
                             continue
                         if nraw != raw:
                             ff.data = nraw
-                            self.oeb.container.write(path, nraw)  # ty: ignore[unresolved-attribute] the input plugins set a container with a write() method, such as DirContainer
+                            self.oeb.container.write(path, nraw)  # ty: ignore[missing-attribute] the input plugins set a container with a write() method, such as DirContainer
 
     def convert_text(self, oeb_book: OEBBook) -> None:
         import json

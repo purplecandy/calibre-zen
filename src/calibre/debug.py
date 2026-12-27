@@ -8,7 +8,7 @@ Embedded console for debugging.
 import functools
 import os
 import sys
-from typing import IO, TYPE_CHECKING, TypedDict, Unpack, cast
+from typing import IO, TYPE_CHECKING, Unpack, cast
 
 from calibre import prints
 from calibre.constants import iswindows
@@ -21,11 +21,7 @@ if TYPE_CHECKING:
     import subprocess
     from types import ModuleType
 
-    class PopenKwargs(TypedDict, total=False):
-        stdin: int | IO[bytes] | None
-        stdout: int | IO[bytes] | None
-        stderr: int | IO[bytes] | None
-        creationflags: int
+    from calibre.type_hints import PopenKwargs
 
     class DebugPopenKwargs(PopenKwargs, total=False):
         headless: bool
@@ -137,9 +133,12 @@ as a shebang in scripts, like this:
         help=_(
             'Explode the book into the specified folder.\nUsage: '
             '-x file.epub output_dir\n'
-            'Exports the book as a collection of HTML '
-            'files and metadata, which you can edit using standard HTML '
-            'editing tools. Works with EPUB, AZW3, HTMLZ and DOCX files.'
+            'Unpacks the book into the specified folder for editing. The files '
+            'depend on the input format. For EPUB, AZW3 and HTMLZ files, these are HTML '
+            'files and metadata, which you can edit using standard HTML editing tools. '
+            'For DOCX files, edit the WordprocessingML in word/document.xml.'
+            ' Use an empty folder, as when imploding, all files in the folder are'
+            ' included in the book, even ones the book does not reference.'
         ),
     )
     parser.add_option(
@@ -151,7 +150,8 @@ as a shebang in scripts, like this:
             'Implode a previously exploded book.\nUsage: -i output_dir file.epub\n'
             'Imports the book from the files in output_dir which must have'
             ' been created by a previous call to --explode-book. Be sure to'
-            ' specify the same file type as was used when exploding.'
+            ' specify the same file type as was used when exploding. Note that'
+            ' all files in output_dir are included in the book.'
         ),
     )
     parser.add_option(
@@ -223,7 +223,10 @@ as a shebang in scripts, like this:
         '--kepubify',
         default=False,
         action='store_true',
-        help=_('Convert the specified EPUB file to KEPUB without doing a full conversion. This is what the Kobo driver does when sending files to the device.'),
+        help=_(
+            'Convert the specified EPUB file to KEPUB without doing a full conversion. This is what the Kobo driver does when sending files to the device.'
+            ' The output is saved next to the input, for example, book.epub is converted to book.kepub.epub. An existing output file is replaced.'
+        ),
     )
     parser.add_option(
         '--un-kepubify',
@@ -231,6 +234,7 @@ as a shebang in scripts, like this:
         action='store_true',
         help=_(
             'Convert the specified KEPUB file to EPUB without doing a full conversion. This is what the Kobo driver does when importing files from the device.'
+            ' The output is saved next to the input, for example, book.kepub.epub is converted to book.epub. An existing output file is replaced.'
         ),
     )
     parser.add_option(
@@ -249,6 +253,11 @@ def clear_caches() -> int:
     import shutil
 
     from calibre.constants import existing_cache_dir
+
+    # Not the live version of download_deps, see live_module(), as loading that
+    # means reading, and so creating, the cache folder being cleared here,
+    # possibly by the uninstaller. Only where things are installed is needed,
+    # which the live version cannot usefully change.
     from calibre.web.automate.download_deps import browserforge_installer, camoufox_installer, system_camoufox
 
     failures: list[str] = []
@@ -356,13 +365,15 @@ def print_basic_debug_info(out: IO[str] | None = None) -> None:
         pass
     pr('Interface language:', str(set_translators.lang))
     pr('EXE path:', sys.executable)
-    from calibre.customize.ui import has_external_plugins, initialized_plugins
+    from calibre.customize.ui import has_external_plugins, ignored_plugins, initialized_plugins
 
     if has_external_plugins():
         from calibre.customize import PluginInstallationType
 
         names = (f'{p.name} {p.version}' for p in initialized_plugins() if getattr(p, 'installation_type', None) is not PluginInstallationType.BUILTIN)
         pr('Successfully initialized third party plugins:', ' && '.join(names))
+    if ip := ignored_plugins():
+        pr('Ignored third party plugins:', ' && '.join(ip))
 
 
 def run_debug_gui(logpath: str) -> None:

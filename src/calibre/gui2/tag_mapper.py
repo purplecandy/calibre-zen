@@ -44,12 +44,20 @@ from calibre.utils.icu import primary_contains
 from calibre.utils.localization import _, localize_user_manual_link, ngettext
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from unittest import TestSuite
+
+    from qt.core import QContextMenuEvent, QKeyEvent, QModelIndex, QPainter, QStyleOptionViewItem
+
+    from calibre.ebooks.metadata.tag_mapper import Rule
 
 tag_maps = JSONConfig('tag-map-rules')
 
 
-def intelligent_strip(action, val):
+def intelligent_strip(action: str, val: str, is_separator: bool = False) -> str:
+    if is_separator and action == 'split':
+        # Leading and trailing spaces in the split separator are significant
+        return val or ' '
     ans = val.strip()
     if not ans and action == 'split':
         ans = ' '
@@ -57,7 +65,9 @@ def intelligent_strip(action, val):
 
 
 class QueryEdit(QLineEdit):
-    def contextMenuEvent(self, a0) -> None:
+    def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
+        if a0 is None:
+            return
         menu = self.createStandardContextMenu()
         assert menu is not None
         _p = self.parent()
@@ -67,7 +77,7 @@ class QueryEdit(QLineEdit):
 
 
 class SingleTagEdit(EditWithComplete):
-    def __init__(self, parent) -> None:
+    def __init__(self, parent: QWidget | None) -> None:
         super().__init__(parent)
         self.set_separator(None)
         gui = get_gui()
@@ -103,16 +113,19 @@ class RuleEdit(QWidget):
     SPLIT_TOOLTIP = _(
         'The character on which to split tags. Note that technically you can specify'
         ' a sub-string, not just a single character. Then splitting will happen on the sub-string.'
+        ' Spaces at the start and end of the separator are significant, so for example, " and "'
+        ' will split on the word "and" but not on "and" inside other words.'
     )
     REPLACE_TOOLTIP = _(
-        'What to replace the tag with. Note that if you use a pattern to match'
+        'What to replace the tag with. Note that if you use "matches pattern" to match'
         ' tags, you can replace with parts of the matched pattern. See '
         ' the User Manual on how to use regular expressions for details.'
+        ' With "does not match pattern" the whole tag is replaced with the text as is.'
     )
     REGEXP_HELP_TEXT = _('For help with regex pattern matching, see the <a href="%s">User Manual</a>')
     SINGLE_EDIT_FIELD_NAME = 'tags'
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         QWidget.__init__(self, parent)
         self.l = l = QVBoxLayout(self)
         self.h = h = QHBoxLayout()
@@ -157,14 +170,14 @@ class RuleEdit(QWidget):
         self.la3.setVisible(False), self.replace.setVisible(False)
         self.update_state()
 
-    def sizeHint(self):
+    def sizeHint(self) -> QSize:
         a = QWidget.sizeHint(self)
         a.setHeight(a.height() + 75)
         a.setWidth(a.width() + 100)
         return a
 
     @property
-    def can_use_tag_editor(self):
+    def can_use_tag_editor(self) -> bool:
         return self.SUBJECT is RuleEdit.SUBJECT and 'matches' not in self.match_type.currentData() and get_gui() is not None
 
     def update_state(self) -> None:
@@ -185,7 +198,7 @@ class RuleEdit(QWidget):
         self.query.setToolTip(tt)
         self.replace.setToolTip(textwrap.fill(self.SPLIT_TOOLTIP if split else self.REPLACE_TOOLTIP))
 
-    def specialise_context_menu(self, menu) -> None:
+    def specialise_context_menu(self, menu: QMenu) -> None:
         if self.can_use_tag_editor:
             menu.addAction(_('Use the Tag editor to edit the list of tags'), self.edit_tags)
 
@@ -201,18 +214,18 @@ class RuleEdit(QWidget):
             self.query.setText(', '.join(d.tags))
 
     @property
-    def rule(self):
+    def rule(self) -> dict[str, str]:
         ac = self.action.currentData()
         return {
             'action': ac,
             'match_type': self.match_type.currentData(),
             'query': intelligent_strip(ac, self.query.text()),
-            'replace': intelligent_strip(ac, self.replace.text()),
+            'replace': intelligent_strip(ac, self.replace.text(), is_separator=True),
         }
 
     @rule.setter
-    def rule(self, rule) -> None:
-        def sc(name) -> None:
+    def rule(self, rule: Rule) -> None:
+        def sc(name: str) -> None:
             c = getattr(self, name)
             idx = c.findData(str(rule.get(name, '')))
             idx = max(idx, 0)
@@ -221,7 +234,7 @@ class RuleEdit(QWidget):
         sc('action'), sc('match_type')
         ac = self.action.currentData()
         self.query.setText(intelligent_strip(ac, str(rule.get('query', ''))))
-        self.replace.setText(intelligent_strip(ac, str(rule.get('replace', ''))))
+        self.replace.setText(intelligent_strip(ac, str(rule.get('replace', '')), is_separator=True))
 
     def validate(self) -> bool:
         rule = self.rule
@@ -242,7 +255,7 @@ class RuleEditDialog(Dialog):
     DIALOG_TITLE = _('Edit rule')
     RuleEditClass = RuleEdit
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         Dialog.__init__(self, self.DIALOG_TITLE, self.PREFS_NAME, parent=None)
 
     def setup_ui(self) -> None:
@@ -276,7 +289,7 @@ class RuleSearchEdit(QLineEdit):
     # Handle Enter here, as QLineEdit passes it on to the dialog, which would accept it
     find_requested = pyqtSignal(bool)
 
-    def keyPressEvent(self, a0) -> None:
+    def keyPressEvent(self, a0: QKeyEvent | None) -> None:
         if a0 is not None and a0.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             a0.accept()
             self.find_requested.emit(not a0.modifiers() & Qt.KeyboardModifier.ShiftModifier)
@@ -293,7 +306,7 @@ class RuleItem(QListWidgetItem):
                 yield val
 
     @staticmethod
-    def text_from_rule(rule, parent):
+    def text_from_rule(rule: Mapping[str, Any], parent: QWidget) -> str:
         query = rule['query']
         text = _('<b>{action}</b> the tag, if it <i>{match_type}</i>: <b>{query}</b>').format(
             action=RuleEdit.ACTION_MAP[rule['action']],
@@ -306,7 +319,7 @@ class RuleItem(QListWidgetItem):
             text += '<br>' + _('on the character:') + ' <b>{}</b>'.format(rule['replace'])
         return '<div style="white-space: nowrap">' + text + '</div>'
 
-    def __init__(self, rule, parent) -> None:
+    def __init__(self, rule: Mapping[str, Any], parent: QListWidget) -> None:
         QListWidgetItem.__init__(self, '', parent)
         st = self.text_from_rule(rule, parent)
         self.setData(RENDER_ROLE, st)
@@ -316,7 +329,7 @@ class RuleItem(QListWidgetItem):
 class Delegate(QStyledItemDelegate):
     MARGIN = 16
 
-    def sizeHint(self, option, index):
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         st = QStaticText(index.data(RENDER_ROLE))
         _p = self.parent()
         assert isinstance(_p, QWidget)
@@ -327,8 +340,10 @@ class Delegate(QStyledItemDelegate):
         br = st.size()
         return QSize(int(br.width() + self.MARGIN), int(br.height() + self.MARGIN))
 
-    def paint(self, painter, option, index) -> None:
+    def paint(self, painter: QPainter | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         QStyledItemDelegate.paint(self, painter, option, index)
+        if painter is None:
+            return
         pal = option.palette
         color = pal.color(QPalette.ColorRole.HighlightedText if option.state & QStyle.StateFlag.State_Selected else QPalette.ColorRole.Text).name()
         text = f'<div style="color:{color}">{index.data(RENDER_ROLE)}</div>'
@@ -345,11 +360,13 @@ class Rules(QWidget):
     ACTION_KEY = 'action'
     MSG = _(
         'You can specify rules to filter/transform tags here. Click the "Add rule" button'
-        ' below to get started. The rules will be processed in order for every tag until either a'
-        ' "remove" or a "keep" rule matches.'
+        ' below to get started. The rules are checked in order, from the top, for every tag and'
+        ' the first matching rule acts on the tag. The "keep", "remove" and case change rules finish'
+        ' processing of that tag. New tags produced by "replace" or "split" rules are'
+        ' checked again from the top.'
     )
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         QWidget.__init__(self, parent)
         self.l = l = QVBoxLayout(self)
 
@@ -454,7 +471,7 @@ class Rules(QWidget):
     def find_previous_rule(self) -> None:
         self.find_rule(False)
 
-    def sizeHint(self):
+    def sizeHint(self) -> QSize:
         return QSize(800, 600)
 
     def add_rule(self) -> None:
@@ -483,7 +500,7 @@ class Rules(QWidget):
         if changed:
             self.changed.emit()
 
-    def move_selected(self, delta=-1) -> None:
+    def move_selected(self, delta: int = -1) -> None:
         current_item = self.rule_list.currentItem()
         items = self.rule_list.selectedItems()
         if current_item is None or not items or not len(items):
@@ -510,8 +527,8 @@ class Rules(QWidget):
         self.move_selected(1)
 
     @property
-    def rules(self):
-        ans = []
+    def rules(self) -> list[Mapping[str, Any]]:
+        ans: list[Mapping[str, Any]] = []
         for r in range(self.rule_list.count()):
             rule_item = self.rule_list.item(r)
             assert rule_item is not None
@@ -519,7 +536,7 @@ class Rules(QWidget):
         return ans
 
     @rules.setter
-    def rules(self, rules) -> None:
+    def rules(self, rules: Iterable[Mapping[str, Any]] | None) -> None:
         self.rule_list.clear()
         for rule in rules or ():
             if self.ACTION_KEY in rule and 'match_type' in rule and 'query' in rule:
@@ -534,7 +551,7 @@ class Tester(Dialog):
     PLACEHOLDER = _('Enter tags and click the "Test" button')
     EMPTY_RESULT = '<p>&nbsp;<br>&nbsp;</p>'
 
-    def __init__(self, rules, parent=None) -> None:
+    def __init__(self, rules: Sequence[Mapping[str, Any]], parent: QWidget | None = None) -> None:
         self.rules = rules
         Dialog.__init__(self, self.DIALOG_TITLE, self.PREFS_NAME, parent=parent)
 
@@ -559,7 +576,7 @@ class Tester(Dialog):
         l.addWidget(self.bb)
 
     @property
-    def value(self):
+    def value(self) -> str:
         return self.tags.text()
 
     def do_test(self) -> None:
@@ -567,7 +584,7 @@ class Tester(Dialog):
         tags = map_tags(tags, self.rules)
         self.result_widget.setText(_('<b>Resulting tags:</b> %s') % ', '.join(tags))
 
-    def sizeHint(self):
+    def sizeHint(self) -> QSize:
         ans = Dialog.sizeHint(self)
         ans.setWidth(ans.width() + 150)
         return ans
@@ -586,7 +603,7 @@ class SaveLoadMixin:
             return
         text, ok = QInputDialog.getText(self, _('Save ruleset as'), _('Enter a name for this ruleset:'), text=self.loaded_ruleset or '')
         if ok and text:
-            if self.loaded_ruleset and text == self.loaded_ruleset:
+            if text in self.PREFS_OBJECT:
                 if not question_dialog(
                     self,
                     _('Are you sure?'),
@@ -628,7 +645,7 @@ class SaveLoadMixin:
         self.loaded_ruleset = name
         self.ruleset_changed.emit()  # type: ignore
 
-    def delete_ruleset(self: SaveLoadSelf, name) -> None:
+    def delete_ruleset(self: SaveLoadSelf, name: str) -> None:
         del self.PREFS_OBJECT[name]
         if self.loaded_ruleset == name:
             self.loaded_ruleset = ''
@@ -643,7 +660,7 @@ class RulesDialog(Dialog, SaveLoadMixin):
     TesterClass = Tester
     PREFS_OBJECT = tag_maps
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         self.loaded_ruleset = None
         Dialog.__init__(self, self.DIALOG_TITLE, self.PREFS_NAME, parent=parent)
 
@@ -680,34 +697,46 @@ class RulesDialog(Dialog, SaveLoadMixin):
             else:
                 self.setWindowTitle(self.base_window_title)
 
-    def exec(self):
+    def exec(self) -> int:
         self.base_window_title = self.windowTitle()
         return super().exec()
 
-    def extra_bottom_widget(self) -> None:
-        pass
+    def extra_bottom_widget(self) -> QWidget | None:
+        return None
 
     @property
-    def rules(self):
+    def rules(self) -> list[Mapping[str, Any]]:
         return self.edit_widget.rules
 
     @rules.setter
-    def rules(self, rules) -> None:
+    def rules(self, rules: Iterable[Mapping[str, Any]] | None) -> None:
         self.edit_widget.rules = rules
 
     def test_rules(self) -> None:
         self.TesterClass(self.rules, self).exec()
 
-    def sizeHint(self):
+    def sizeHint(self) -> QSize:
         ans = super().sizeHint()
         ans.setWidth(ans.width() + 100)
         return ans
 
 
-def find_tests():
+def find_tests() -> TestSuite:
     import unittest
 
     class TestRuleSearch(unittest.TestCase):
+        def test_intelligent_strip(self) -> None:
+            self.assertEqual(intelligent_strip('split', ' and ', is_separator=True), ' and ')
+            self.assertEqual(intelligent_strip('split', '', is_separator=True), ' ')
+            self.assertEqual(intelligent_strip('split', ' / '), '/')
+            self.assertEqual(intelligent_strip('replace', ' x ', is_separator=True), 'x')
+            self.assertEqual(
+                map_tags(
+                    ['Finland and Sweden'], [{'action': 'split', 'match_type': 'has', 'query': 'and', 'replace': intelligent_strip('split', ' and ', True)}]
+                ),
+                ['Finland', 'Sweden'],
+            )
+
         def test_rows_matching(self) -> None:
             rows = (('Remove the tag, if it is one of: fiction', 'fiction'), ('Replace', 'science', 'Sci-Fi'), (), ('Café',))
             self.assertEqual(rows_matching(rows, ''), ())

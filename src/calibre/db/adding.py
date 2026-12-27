@@ -16,6 +16,7 @@ from calibre.utils import StreamOrPath
 from calibre.utils.filenames import make_long_path_useable
 from calibre.utils.icu import lower as icu_lower
 from calibre.utils.localization import _
+from calibre.utils.search_query_parser import exact_match_search
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence, Sized
@@ -53,7 +54,7 @@ def path_ok(path: str) -> bool:
 def compile_glob(pat: str) -> re.Pattern[str]:
     import fnmatch
 
-    return re.compile(fnmatch.translate(pat), flags=re.I)
+    return re.compile(fnmatch.translate(pat), flags=re.IGNORECASE)
 
 
 def compile_rule(rule: Mapping[str, str]) -> CompiledRule:
@@ -117,7 +118,7 @@ else:
         root = root.encode(filesystem_encoding)  # ty: ignore[invalid-assignment]
         for x in os.listdir(root):
             try:
-                yield x.decode(filesystem_encoding)  # ty: ignore[unresolved-attribute]
+                yield x.decode(filesystem_encoding)  # ty: ignore[missing-attribute]
             except UnicodeDecodeError:
                 prints('Ignoring un-decodable file:', x)
 
@@ -336,7 +337,13 @@ def add_catalog(cache: Cache, path: str, title: str, dbapi: LibraryDatabase | No
     new_book_added = False
     with open(path, 'rb') as stream:
         with cache.write_lock:
-            matches = cache._search('title:="{}" and tags:="{}"'.format(title.replace('"', '\\"'), _('Catalog')), None)
+            # Only replace previously generated catalogs, which always have
+            # the author calibre, not ordinary books that happen to have the
+            # same title and the Catalog tag
+            matches = cache._search(
+                ' and '.join((exact_match_search('title', title), exact_match_search('tags', _('Catalog')), exact_match_search('authors', 'calibre'))),
+                None,
+            )
             db_id = None
             if matches:
                 db_id = list(matches)[0]

@@ -24,13 +24,14 @@ import os
 import re
 from typing import IO, TYPE_CHECKING, cast
 
+from lxml import etree
 from lxml.etree import tostring
 from odf.draw import Frame as odFrame
 from odf.draw import Image as odImage
-from odf.namespaces import DCNS, METANS, OFFICENS
+from odf.namespaces import DCNS, MANIFESTNS, METANS, OFFICENS
 from odf.opendocument import load as odLoad
 
-from calibre.ebooks.metadata import MetaInformation, authors_to_string, check_isbn, string_to_authors
+from calibre.ebooks.metadata import MetaInformation, authors_to_string, check_isbn, null_remover, string_to_authors
 from calibre.utils.date import isoformat, parse_date
 from calibre.utils.imghdr import identify
 from calibre.utils.localization import canonicalize_lang, lang_as_iso639_1
@@ -39,7 +40,8 @@ from calibre.utils.zipfile import ZipFile, safe_replace
 from polyglot.builtins import as_unicode
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Iterable, Iterator
+    import unittest
+    from collections.abc import Collection, Hashable, Iterable, Iterator
     from datetime import date
 
     from lxml.etree import _Element
@@ -82,7 +84,11 @@ def get_metadata(stream: IO[bytes], extract_cover: bool = True) -> Metadata:
         return whitespace.sub(' ', s).strip()
 
     with ZipFile(stream) as zf:
-        meta = zf.read('meta.xml')
+        try:
+            meta = zf.read('meta.xml')
+        except KeyError:
+            # meta.xml is optional in ODF, read the cover from files that have none
+            meta = empty_meta()
         root = safe_xml_fromstring(meta)
 
         def find(field: str) -> str | None:
@@ -173,17 +179,58 @@ def get_metadata(stream: IO[bytes], extract_cover: bool = True) -> Metadata:
     return mi
 
 
-def set_metadata(stream: IO[bytes], mi: Metadata) -> None:
+def empty_meta(version: str | None = None) -> bytes:
+    nsmap = {'office': OFFICENS, 'meta': METANS, 'dc': DCNS}
+    root = etree.Element(f'{{{OFFICENS}}}document-meta', nsmap=nsmap)
+    if version:
+        root.set(f'{{{OFFICENS}}}version', version)
+    root.append(root.makeelement(f'{{{OFFICENS}}}meta'))
+    return tostring(root, encoding='utf-8', xml_declaration=True)
 
+
+def add_meta_to_manifest(raw: bytes) -> tuple[bytes | None, str | None]:
+    """
+    Return the manifest with an entry for meta.xml, or None if it already has
+    one, and the ODF version of the document.
+    """
+    root = safe_xml_fromstring(raw)
+    version = root.get(f'{{{MANIFESTNS}}}version')
+    entries = root.findall(f'{{{MANIFESTNS}}}file-entry')
+    if any(x.get(f'{{{MANIFESTNS}}}full-path') == 'meta.xml' for x in entries):
+        return None, version
+    entry = root.makeelement(f'{{{MANIFESTNS}}}file-entry')
+    entry.set(f'{{{MANIFESTNS}}}full-path', 'meta.xml')
+    entry.set(f'{{{MANIFESTNS}}}media-type', 'text/xml')
+    root.append(entry)
+    # Keep the DOCTYPE written by ODF 1.0/1.1 producers, lxml would drop it.
+    # A DOCTYPE with an internal subset is dropped rather than truncated.
+    m = re.search(rb'<!DOCTYPE[^>\[]*>', raw)
+    doctype = m.group().decode('utf-8') if m else None
+    return tostring(root, encoding='utf-8', xml_declaration=True, doctype=doctype), version
+
+
+def set_metadata(stream: IO[bytes], mi: Metadata, apply_null: bool = False, null_fields: Collection[str] = ()) -> None:
+    replacements: dict[str, io.BytesIO] = {}
     with ZipFile(stream) as zf:
-        raw = _set_metadata(zf.open('meta.xml').read(), mi)
-        # print(raw.decode('utf-8'))
+        names = frozenset(zf.namelist())
+        if 'meta.xml' in names:
+            raw = zf.read('meta.xml')
+        else:
+            # meta.xml is optional in ODF and some producers omit it
+            version = None
+            if 'META-INF/manifest.xml' in names:
+                manifest, version = add_meta_to_manifest(zf.read('META-INF/manifest.xml'))
+                if manifest is not None:
+                    replacements['META-INF/manifest.xml'] = io.BytesIO(manifest)
+            raw = empty_meta(version)
+        raw = _set_metadata(raw, mi, apply_null, null_fields)
 
     stream.seek(os.SEEK_SET)
-    safe_replace(stream, 'meta.xml', io.BytesIO(raw))
+    safe_replace(stream, 'meta.xml', io.BytesIO(raw), extra_replacements=replacements, add_missing=True)
 
 
-def _set_metadata(raw: bytes, mi: Metadata) -> bytes:
+def _set_metadata(raw: bytes, mi: Metadata, apply_null: bool = False, null_fields: Collection[str] = ()) -> bytes:
+    remove_null = null_remover(apply_null, null_fields)
     root = safe_xml_fromstring(raw)
     namespaces = {'office': OFFICENS, 'meta': METANS, 'dc': DCNS}
     nsrmap = {v: k for k, v in namespaces.items()}
@@ -230,7 +277,12 @@ def _set_metadata(raw: bytes, mi: Metadata) -> bytes:
             val_type = 'date'
         add_um(name, val, val_type)
 
-    meta = xpath('//office:meta')[0]
+    metas = xpath('//office:meta')
+    if metas:
+        meta = metas[0]
+    else:
+        meta = root.makeelement(f'{{{OFFICENS}}}meta')
+        root.append(meta)
 
     if not mi.is_null('title'):
         remove('title')
@@ -248,36 +300,57 @@ def _set_metadata(raw: bytes, mi: Metadata) -> bytes:
         if not mi.is_null('author_sort'):
             remove_user_metadata('opf.authorsort')
             add_user_metadata('opf.authorsort', mi.author_sort)
+    # Fields that are null in mi are removed with apply_null or if they are
+    # in null_fields, instead of keeping the values in the file
     if not mi.is_null('comments'):
         remove('description')
         add('description', mi.comments)
+    elif remove_null('comments'):
+        remove('description')
     if not mi.is_null('tags'):
-        remove('keyword')
+        # Tags are also read from the non-standard keywords element
+        remove('keyword', 'keywords')
         add('keyword', ', '.join(mi.tags))
-    if not mi.is_null('languages'):
-        lang = lang_as_iso639_1(mi.languages[0])
+    elif remove_null('tags'):
+        remove('keyword', 'keywords')
+    # A language of und is null, as in OPF.smart_update()
+    lang = None if mi.is_null('language') else canonicalize_lang(mi.language)
+    if lang or remove_null('languages'):
+        # The language is read from opf.language in preference to dc:language
+        remove('language')
+        remove_user_metadata('opf.language')
         if lang:
-            remove('language')
-            add('language', lang)
+            add('language', lang_as_iso639_1(lang) or lang)
     if not mi.is_null('pubdate'):
         remove_user_metadata('opf.pubdate')
         assert mi.pubdate is not None  # not null, checked above
         add_user_metadata('opf.pubdate', mi.pubdate)
+    elif remove_null('pubdate'):
+        remove_user_metadata('opf.pubdate')
     if not mi.is_null('publisher'):
         remove_user_metadata('opf.publisher')
         assert mi.publisher is not None  # not null, checked above
         add_user_metadata('opf.publisher', mi.publisher)
+    elif remove_null('publisher'):
+        remove_user_metadata('opf.publisher')
     if not mi.is_null('series'):
         remove_user_metadata('opf.series', 'opf.seriesindex')
         assert mi.series is not None  # not null, checked above
         add_user_metadata('opf.series', mi.series)
         add_user_metadata('opf.seriesindex', f'{mi.series_index}')
+    elif remove_null('series'):
+        remove_user_metadata('opf.series', 'opf.seriesindex')
     if not mi.is_null('identifiers'):
         remove_user_metadata('opf.identifiers')
         add_user_metadata('opf.identifiers', as_unicode(json.dumps(mi.identifiers)))
+    elif remove_null('identifiers'):
+        # The ISBN is also read from opf.isbn
+        remove_user_metadata('opf.identifiers', 'opf.isbn')
     if not mi.is_null('rating'):
         remove_user_metadata('opf.rating')
         add_user_metadata('opf.rating', f'{mi.rating:.2g}')
+    elif remove_null('rating'):
+        remove_user_metadata('opf.rating')
 
     return tostring(root, encoding='utf-8', pretty_print=True)
 
@@ -330,3 +403,159 @@ def read_cover(stream: IO[bytes], zin: ZipFile, mi: Metadata, opfmeta: bool, ext
                 else:
                     cover_data = (fmt, raw)
             mi.set('cover_data', cover_data)  # None is converted to the null value
+
+
+def find_tests() -> unittest.TestSuite:
+    import unittest
+
+    from calibre.ebooks.metadata.book.base import Metadata
+    from calibre.utils.localization import _
+    from calibre.utils.zipfile import ZIP_STORED
+
+    manifest = (
+        '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">'
+        '<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.text"/>'
+        '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+        '{}</manifest:manifest>'
+    )
+    meta_entry = '<manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>'
+    content = (
+        '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+        ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3">'
+        '<office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>'
+    )
+    meta_tmpl = (
+        '<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+        ' xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+        ' office:version="1.3">{}</office:document-meta>'
+    )
+
+    doctype = '<!DOCTYPE manifest:manifest PUBLIC "-//OpenOffice.org//DTD Manifest 1.0//EN" "Manifest.dtd">'
+
+    def make_odt(meta: str | None = None, manifest_entries: str = '', manifest_prolog: str = '') -> io.BytesIO:
+        stream = io.BytesIO()
+        with ZipFile(stream, 'w') as zf:
+            zf.writestr('mimetype', 'application/vnd.oasis.opendocument.text', compression=ZIP_STORED)
+            zf.writestr('META-INF/manifest.xml', manifest_prolog + manifest.format(manifest_entries))
+            zf.writestr('content.xml', content)
+            if meta is not None:
+                zf.writestr('meta.xml', meta)
+        stream.seek(0)
+        return stream
+
+    class TestODTMetadata(unittest.TestCase):
+        def check(self, stream: io.BytesIO) -> None:
+            mi = Metadata('New title', ['Some Author'])
+            mi.comments = 'Some description'
+            mi.tags = ['One', 'Two words']
+            mi.publisher = 'Some publisher'
+            set_metadata(stream, mi)
+            stream.seek(0)
+            rmi = get_metadata(stream, extract_cover=False)
+            self.assertEqual(rmi.title, 'New title')
+            self.assertEqual(rmi.authors, ['Some Author'])
+            self.assertEqual(rmi.comments, 'Some description')
+            self.assertEqual(rmi.tags, ['One', 'Two words'])
+            self.assertEqual(rmi.publisher, 'Some publisher')
+            stream.seek(0)
+            with ZipFile(stream) as zf:
+                self.assertIsNone(zf.testzip())
+                mf = zf.read('META-INF/manifest.xml').decode()
+                meta = safe_xml_fromstring(zf.read('meta.xml'))
+            self.assertEqual(mf.count('full-path="meta.xml"'), 1)
+            self.assertEqual(meta.get(f'{{{OFFICENS}}}version'), '1.3')
+            self.assertEqual(len(meta.findall(f'{{{OFFICENS}}}meta')), 1)
+
+        def test_meta_present(self) -> None:
+            self.check(make_odt(meta_tmpl.format('<office:meta><dc:title>Old</dc:title></office:meta>'), meta_entry))
+
+        def test_meta_missing(self) -> None:
+            stream = make_odt()
+            mi = get_metadata(stream, extract_cover=False)
+            self.assertEqual(mi.title, _('Unknown'))
+            stream.seek(0)
+            self.check(stream)
+            # Writing again must not add a duplicate manifest entry
+            stream.seek(0)
+            self.check(stream)
+
+        def test_meta_missing_manifest_doctype(self) -> None:
+            stream = make_odt(manifest_prolog=doctype)
+            self.check(stream)
+            stream.seek(0)
+            with ZipFile(stream) as zf:
+                self.assertIn(doctype, zf.read('META-INF/manifest.xml').decode())
+
+        def roundtrip(self, mi: Metadata, apply_null: bool = False, null_fields: Collection[str] = ()) -> Metadata:
+            user_metadata = {
+                'metadata': ('true', 'boolean'),
+                'language': ('fr', 'string'),
+                'publisher': ('Old publisher', 'string'),
+                'pubdate': ('2001-06-02', 'date'),
+                'series': ('Old series', 'string'),
+                'seriesindex': ('2', 'string'),
+                'isbn': ('9780261102217', 'string'),
+                'rating': ('8', 'string'),
+            }
+            meta = meta_tmpl.format(
+                '<office:meta><dc:title>Old</dc:title><dc:description>Old comments</dc:description>'
+                '<meta:keyword>Alpha, Beta</meta:keyword><meta:keywords>Gamma</meta:keywords><dc:language>fr</dc:language>'
+                + ''.join(f'<meta:user-defined meta:name="opf.{k}" meta:value-type="{t}">{v}</meta:user-defined>' for k, (v, t) in user_metadata.items())
+                + '</office:meta>'
+            )
+            stream = make_odt(meta, meta_entry)
+            set_metadata(stream, mi, apply_null=apply_null, null_fields=null_fields)
+            stream.seek(0)
+            return get_metadata(stream, extract_cover=False)
+
+        def test_odt_metadata_clear(self) -> None:
+            mi = Metadata('New title', ['Some Author'])
+            # Null fields keep the values in the file without apply_null
+            o = self.roundtrip(mi)
+            self.assertEqual(o.title, 'New title')
+            self.assertEqual(o.tags, ['Alpha', 'Beta', 'Gamma'])
+            self.assertEqual(o.comments, 'Old comments')
+            self.assertEqual(o.languages, ['fra'])
+            self.assertEqual(o.publisher, 'Old publisher')
+            self.assertEqual(o.pubdate.year if o.pubdate else None, 2001)
+            self.assertEqual((o.series, o.series_index), ('Old series', 2))
+            self.assertEqual(o.isbn, '9780261102217')
+            self.assertEqual(o.rating, 8)
+            # and are removed with apply_null
+            o = self.roundtrip(mi, apply_null=True)
+            self.assertEqual(o.title, 'New title')
+            self.assertEqual(o.tags, [])
+            self.assertIsNone(o.comments)
+            self.assertEqual(o.languages, [])
+            self.assertIsNone(o.publisher)
+            self.assertIsNone(o.pubdate)
+            self.assertIsNone(o.series)
+            self.assertIsNone(o.isbn)
+            self.assertIsNone(o.rating)
+
+        def test_odt_metadata_clear_fields(self) -> None:
+            # Only the null fields in null_fields are removed
+            o = self.roundtrip(Metadata('New title', ['Some Author']), null_fields=('tags', 'publisher', 'identifiers'))
+            self.assertEqual((o.tags, o.publisher, o.isbn), ([], None, None))
+            self.assertEqual((o.comments, o.series, o.rating, o.languages), ('Old comments', 'Old series', 8, ['fra']))
+
+        def test_odt_metadata_replaces_alternate_fields(self) -> None:
+            # Tags are also read from keywords and the language from
+            # opf.language, the old values must not come back from them
+            mi = Metadata('New title', ['Some Author'])
+            mi.tags, mi.languages = ['Delta'], ['deu']
+            o = self.roundtrip(mi)
+            self.assertEqual(o.tags, ['Delta'])
+            self.assertEqual(o.languages, ['deu'])
+            # Languages without a two letter code are written as well
+            mi.languages = ['haw']
+            self.assertEqual(self.roundtrip(mi).languages, ['haw'])
+            # und is null
+            mi.languages = ['und']
+            self.assertEqual(self.roundtrip(mi).languages, ['fra'])
+            self.assertEqual(self.roundtrip(mi, apply_null=True).languages, [])
+
+        def test_meta_without_office_meta(self) -> None:
+            self.check(make_odt(meta_tmpl.format(''), meta_entry))
+
+    return unittest.defaultTestLoader.loadTestsFromTestCase(TestODTMetadata)

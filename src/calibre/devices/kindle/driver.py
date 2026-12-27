@@ -105,6 +105,8 @@ class KINDLE(USBMS):
     VENDOR_ID = [0x1949]
     PRODUCT_ID = [0x0001]
     BCD = [0x399]
+    # The .sdr sidecar folders never contain books, see is_allowed_book_file()
+    SCAN_SKIP_DIR_SUFFIXES = ('.sdr',)
 
     VENDOR_NAME = 'KINDLE'
     WINDOWS_MAIN_MEM = 'INTERNAL_STORAGE'
@@ -355,7 +357,7 @@ class KINDLE(USBMS):
             else:
                 mi.comments = prettify(user_notes_soup)
             # Update library comments
-            db.set_comment(db_id, mi.comments)  # ty: ignore[unresolved-attribute] legacy setter added dynamically in calibre.db.legacy
+            db.set_comment(db_id, mi.comments)
 
             # Add bookmark file to db_id
             db.add_format_with_hooks(db_id, bm.value.bookmark_extension, bm.value.path, index_is_id=True)
@@ -425,11 +427,10 @@ class KINDLE2(KINDLE):
             ' <li>accurate: Based on the number of chapters, paragraphs, and visible lines in the book.'
             ' This method is designed to simulate an average paperback book where there are 32 lines per'
             ' page and a maximum of 70 characters per line.\n\n'
-            ' <li>pagebreak: The "pagebreak" method uses the presence of <mbp:pagebreak> tags within'
+            ' <li>pagebreak: The "pagebreak" method uses the presence of &lt;mbp:pagebreak&gt; tags within'
             ' the book to determine pages.</ul>'
             'Methods other than "fast" are going to be much slower.'
-            ' Further, if "pagebreak" fails to determine a page count accurate will be used, and if '
-            ' "accurate" fails fast will be used.'
+            ' Further, if "pagebreak" or "accurate" fail to determine a page count, "fast" will be used.'
         ),
         _('Custom column name to retrieve page counts from')
         + ':::'
@@ -523,7 +524,7 @@ class KINDLE2(KINDLE):
                 path = '/mnt/us/' + book.lpath
                 h = hashlib.sha1(as_bytes(path)).hexdigest()
                 if h in path_map:
-                    book.device_collections = list(sorted(path_map[h]))
+                    book.device_collections = sorted(path_map[h])
 
     def post_open_callback(self) -> None:
         try:
@@ -542,7 +543,7 @@ class KINDLE2(KINDLE):
         main_prefix = self._main_prefix
         if product_id is not None and product_id > 0x3 and main_prefix:
             # Check if we need to put the apnx into a sidecar dir
-            for _, dirnames, _ in os.walk(main_prefix):
+            for _dirpath, dirnames, _filenames in os.walk(main_prefix):
                 for x in dirnames:
                     if x.endswith('.sdr'):
                         self.sidecar_apnx = True
@@ -609,14 +610,18 @@ class KINDLE2(KINDLE):
         if not os.path.exists(dest_dir) or not os.path.exists(src_dir):
             return
         count = 0
+        # List the destination once so that thumbnails missing from it, the
+        # common case, need no lstat() call, which is slow on high latency
+        # filesystems. Only the entries that may need comparing are stat()ed.
+        with os.scandir(dest_dir) as it:
+            dest_entries = {e.name: e for e in it}
         for name, src_stat_result in get_files_in(src_dir):
             dest_path = os.path.join(dest_dir, name)
+            dest_entry = dest_entries.get(name)
             try:
-                dest_stat_result = os.lstat(dest_path)
+                needs_sync = dest_entry is None or src_stat_result.st_size != dest_entry.stat(follow_symlinks=False).st_size
             except OSError:
                 needs_sync = True
-            else:
-                needs_sync = src_stat_result.st_size != dest_stat_result.st_size
             if needs_sync:
                 count += 1
                 if DEBUG:

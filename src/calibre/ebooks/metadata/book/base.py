@@ -210,6 +210,11 @@ class Metadata:
     # Maps format to file name (without extension), set by the GUI on objects
     # for display in book details
     format_files: dict[str, str]
+    # Set by calibre.gui2.library.models.BooksModel.get_book_display_info()
+    row_number: int
+    # Set by calibre.gui2.metadata.single_download on downloaded results
+    gui_rank: int
+    has_cached_cover_url: bool
 
     def __init__(
         self,
@@ -1050,6 +1055,10 @@ def field_from_string(field: str, raw: str, field_metadata: FieldMetadataDict) -
             val = False
         else:
             raise ValueError(f'Unknown value for {field}: {raw}')
+    elif dt == 'enumeration':
+        allowed = field_metadata['display']['enum_values']
+        if raw and raw not in allowed:
+            raise ValueError(f'Unknown value for {field}: {raw}. Valid values: {", ".join(allowed)}')
     elif dt == 'text':
         ism = field_metadata['is_multiple']
         if ism:
@@ -1059,8 +1068,14 @@ def field_from_string(field: str, raw: str, field_metadata: FieldMetadataDict) -
             elif field == 'languages':
                 from calibre.utils.localization import canonicalize_lang
 
-                val = [canonicalize_lang(x) for x in val]
-                val = [x for x in val if x]
+                langs = []
+                for x in val:
+                    if x:
+                        lc = canonicalize_lang(x)
+                        if not lc:
+                            raise ValueError(f'Unknown language code for {field}: {x}')
+                        langs.append(lc)
+                val = langs
     if val is object:
         val = raw
     return val

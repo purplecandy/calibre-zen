@@ -21,7 +21,7 @@ import os
 import re
 import sys
 
-TAGS = re.compile(r'tags:\s*\[(.*?)\]', re.S)
+TAGS = re.compile(r'tags:\s*\[(.*?)\]', re.DOTALL)
 WORD = re.compile(r'[a-z0-9]+')
 
 

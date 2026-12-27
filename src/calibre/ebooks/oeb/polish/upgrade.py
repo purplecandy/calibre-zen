@@ -10,8 +10,8 @@ from calibre.ebooks.metadata.opf3 import XPath
 from calibre.ebooks.metadata.opf_2_to_3 import upgrade_metadata
 from calibre.ebooks.oeb.base import DC, EPUB_NS, OEB_DOCS, XML, xpath
 from calibre.ebooks.oeb.parse_utils import ensure_namespace_prefixes
-from calibre.ebooks.oeb.polish.opf import get_book_language
-from calibre.ebooks.oeb.polish.toc import commit_nav_toc, find_existing_ncx_toc, get_landmarks, get_toc
+from calibre.ebooks.oeb.polish.opf import get_book_language, set_package_language
+from calibre.ebooks.oeb.polish.toc import add_nav_lists, commit_nav_toc, find_existing_ncx_toc, get_landmarks, get_toc, parse_ncx_nav_lists
 from calibre.ebooks.oeb.polish.utils import OEB_FONTS
 from calibre.ebooks.oeb.transforms.guide import CUSTOM_GUIDE_TYPE_PREFIX, KNOWN_GUIDE_TYPES
 from calibre.utils.localization import _
@@ -23,9 +23,7 @@ if TYPE_CHECKING:
     from lxml.etree import _Element
 
     from calibre.ebooks.oeb.polish.container import Container, EpubContainer
-    from calibre.ebooks.oeb.polish.toc import TOC
-
-    type PreviousNav = tuple[str, _Element]
+    from calibre.ebooks.oeb.polish.toc import TOC, PreviousNav
 
 
 def add_properties(item: _Element, *props: str) -> None:
@@ -198,12 +196,20 @@ def create_nav(container: Container, toc: TOC, landmarks: list[dict[str, str | N
     commit_nav_toc(container, toc, lang=lang, landmarks=landmarks, previous_nav=previous_nav)
 
 
-def epub_2_to_3(container: EpubContainer, report: Callable[[str], object], previous_nav: PreviousNav | None = None, remove_ncx: bool = True) -> None:
+def epub_2_to_3(
+    container: EpubContainer,
+    report: Callable[[str], object],
+    previous_nav: PreviousNav | None = None,
+    remove_ncx: bool = True,
+    set_package_lang: bool = True,
+) -> None:
     upgrade_metadata(container.opf)
     collect_properties(container)
     add_lang_attributes(container)
     toc = get_toc(container)
     toc_name = find_existing_ncx_toc(container)
+    # Supplementary lists such as lists of illustrations
+    nav_lists = parse_ncx_nav_lists(container, toc_name) if toc_name else []
     if toc_name and remove_ncx:
         container.remove_item(toc_name)
         container.opf_xpath('./opf:spine')[0].attrib.pop('toc', None)
@@ -211,7 +217,12 @@ def epub_2_to_3(container: EpubContainer, report: Callable[[str], object], previ
     for guide in container.opf_xpath('./opf:guide'):
         cast('_Element', guide.getparent()).remove(guide)  # <guide> is always inside <package>
     create_nav(container, toc, landmarks, previous_nav)
+    if nav_lists:
+        add_nav_lists(container, nav_lists)
     container.opf.set('version', '3.0')
+    if set_package_lang:
+        # The default language of the OPF, only valid in EPUB 3
+        set_package_language(container)
     if fix_font_mime_types(container):
         container.refresh_mime_map()
     migrate_obfuscated_fonts(container)

@@ -7,7 +7,7 @@ import copy
 import re
 from enum import Enum
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast, overload
 
 from qt.core import (
     QCheckBox,
@@ -34,6 +34,38 @@ from calibre.gui2.dialogs.template_dialog import TemplateDialog
 from calibre.gui2.dialogs.template_line_editor import TemplateLineEditor
 from calibre.utils.date import UNDEFINED_DATE, parse_date
 from calibre.utils.localization import _, ngettext
+
+if TYPE_CHECKING:
+    from typing import Protocol, TypedDict
+
+    from qt.core import QLayout
+
+    from calibre.gui2.ui import Main
+
+    #: A custom column definition as edited in the preferences. Starts as a
+    #: copy of the field metadata of the column, with some extra keys used to
+    #: track the changes made.
+    CustomColumnEntry = TypedDict(
+        'CustomColumnEntry',
+        {
+            'label': str,
+            'name': str,
+            'datatype': str,
+            'display': dict[str, Any],
+            'normalized': bool | None,
+            'colnum': int | None,
+            'is_multiple': bool | dict[str, str],
+            'original_key': str,
+            '*edited': bool,
+            '*must_restart': bool,
+            '*deleted': bool,
+        },
+        total=False,
+    )
+
+    class CustomColumnsOwner(Protocol):
+        custcols: dict[str, CustomColumnEntry]
+        cc_column_key: str | None
 
 
 class CreateCustomColumn(QDialog):
@@ -76,7 +108,9 @@ class CreateCustomColumn(QDialog):
     )
     column_types_map = {k['datatype']: idx for idx, k in column_types.items()}
 
-    def __init__(self, gui, caller, current_key, standard_colheads, freeze_lookup_name=False) -> None:
+    def __init__(
+        self, gui: Main, caller: CustomColumnsOwner, current_key: str | None, standard_colheads: dict[str, str], freeze_lookup_name: bool = False
+    ) -> None:
         QDialog.__init__(self, gui)
         self.orig_column_number = -1
         self.gui = gui
@@ -101,6 +135,8 @@ class CreateCustomColumn(QDialog):
             self.column_type_box.addItem(str(self.column_types[t]['text']))
         self.column_type_box.currentIndexChanged.connect(self.datatype_changed)
         self.composite_in_comments_box.stateChanged.connect(self.composite_show_in_comments_clicked)
+        self.composite_in_comments_box.stateChanged.connect(self.update_web_search_template_state)
+        self.composite_contains_html.stateChanged.connect(self.update_web_search_template_state)
 
         if not self.editing_col:
             self.datatype_changed()
@@ -205,7 +241,7 @@ class CreateCustomColumn(QDialog):
         self.enum_colors_label.setToolTip('<p>' + ', '.join(all_colors) + '</p>')
         self.exec()
 
-    def shortcut_activated(self, url) -> None:  # {{{
+    def shortcut_activated(self, url: str) -> None:  # {{{
         which = str(url).split(':')[-1]
         self.column_type_box.setCurrentIndex(
             {
@@ -291,11 +327,17 @@ class CreateCustomColumn(QDialog):
         bbl.addWidget(bb)
         l.addLayout(bbl)
 
-        def add_row(text, widget):
+        @overload
+        def add_row(text: str, widget: QWidget | QLayout) -> QLabel: ...
+        @overload
+        def add_row(text: None, widget: QWidget | QLayout) -> None: ...
+        def add_row(text: str | None, widget: QWidget | QLayout) -> QLabel | None:
             if text is None:
-                f = g.addWidget if isinstance(widget, QWidget) else g.addLayout
-                f(widget, g.rowCount(), 0, 1, -1)
-                return
+                if isinstance(widget, QWidget):
+                    g.addWidget(widget, g.rowCount(), 0, 1, -1)
+                else:
+                    g.addLayout(widget, g.rowCount(), 0, 1, -1)
+                return None
 
             row = g.rowCount()
             la = QLabel(text)
@@ -307,7 +349,8 @@ class CreateCustomColumn(QDialog):
                 widget.setContentsMargins(0, 0, 0, 0)
                 g.addLayout(widget, row, 1, 1, 1)
                 for i in range(widget.count()):
-                    w = widget.itemAt(i).widget()
+                    item = widget.itemAt(i)
+                    w = None if item is None else item.widget()
                     if isinstance(w, QWidget):
                         la.setBuddy(w)
                         break
@@ -334,7 +377,8 @@ class CreateCustomColumn(QDialog):
             _(
                 "Show check marks in the GUI. Values of 'yes', 'checked', and 'true'\n"
                 "will show a green check. Values of 'no', 'unchecked', and 'false' will show a red X.\n"
-                "Everything else will show nothing. Note that the values of 'true' and 'false' don't\n"
+                "An integer shows a red X if it is zero and a green check otherwise. Any other\n"
+                "value is shown as text, without an icon. Note that the values of 'true' and 'false' don't\n"
                 "follow calibre's language settings and are always in English."
             )
         )
@@ -363,7 +407,7 @@ class CreateCustomColumn(QDialog):
         # bool formatting
         h1 = QHBoxLayout()
 
-        def add_bool_radio_button(txt):
+        def add_bool_radio_button(txt: str) -> QRadioButton:
             b = QRadioButton(txt)
             b.clicked.connect(partial(self.bool_radio_button_clicked, b))
             h1.addWidget(b)
@@ -458,13 +502,20 @@ class CreateCustomColumn(QDialog):
         eb.setToolTip(
             _(
                 "A comma-separated list of permitted values. The empty value is always\n"
-                "included, and is the default. For example, the list 'one,two,three' has\n"
-                "four values, the first of them being the empty value."
+                "included, and is the default unless you specify a different default value.\n"
+                "For example, the list 'one,two,three' has four values, the first of them\n"
+                "being the empty value."
             )
         )
         self.enum_default_label = add_row(_('&Values:'), eb)
         self.enum_colors = ec = QLineEdit(self)
-        ec.setToolTip(_('A list of color names to use when displaying an item. The\nlist must be empty or contain a color for each value.'))
+        ec.setToolTip(
+            _(
+                'A list of color names to use when displaying an item. The\n'
+                'list must be empty or contain a color for each non-empty value,\n'
+                "in the same order. For example, for 'one,two,three' enter three colors."
+            )
+        )
         self.enum_colors_label = add_row(_('Colors:'), ec)
 
         # Rating allow half stars
@@ -565,7 +616,8 @@ class CreateCustomColumn(QDialog):
                 'library. For Date columns enter the word "Now", or the date as '
                 'yyyy-mm-dd. For Yes/No columns enter "Yes" or "No". For Text with '
                 'a fixed set of values enter one of the permitted values. For '
-                'Rating columns enter a number between 0 and 5.'
+                'Rating columns enter a whole number from 0 to 5. If "Allow half stars" '
+                'is selected, you can also enter half steps such as 3.5.'
             )
             + '</p>'
         )
@@ -586,7 +638,8 @@ class CreateCustomColumn(QDialog):
                 "automatically escaped for use in URLs. In '{1}', spaces are replaced by plus signs. In '{2}' "
                 "spaces are replaced by '%20'.</p><p> The template functions '{3}' (the easiest to use), "
                 "'{4}', '{5}', and '{6}' are useful for constructing the desired URL. There are examples in "
-                "the template function documentation."
+                "the template function documentation.</p><p>The search template is not used for "
+                "columns built from other columns that are shown as HTML or with comments in book details."
             ).format(
                 'item_value',
                 'item_value_quoted',
@@ -654,11 +707,11 @@ class CreateCustomColumn(QDialog):
         if d.exec() == QDialog.DialogCode.Accepted:
             self.web_search_template.setText(d.rule[1])
 
-    def bool_radio_button_clicked(self, button, clicked) -> None:
+    def bool_radio_button_clicked(self, button: QRadioButton, clicked: bool) -> None:
         if clicked:
             self.bool_button_group.setFocusProxy(button)
 
-    def composite_show_in_comments_clicked(self, state) -> None:
+    def composite_show_in_comments_clicked(self, state: int) -> None:
         if state == Qt.CheckState.Checked.value:  # state is passed as an int
             self.composite_sort_by.setEnabled(False)
             self.composite_sort_by_label.setEnabled(False)
@@ -676,7 +729,16 @@ class CreateCustomColumn(QDialog):
             self.composite_heading_position_label.setEnabled(False)
             self.composite_heading_position.setCurrentIndex(0)
 
-    def datatype_changed(self, *args) -> None:
+    def update_web_search_template_state(self, *args: object) -> None:
+        try:
+            col_type = self.column_types[self.column_type_box.currentIndex()]['datatype']
+        except Exception:
+            col_type = None
+        enabled = col_type not in ('composite', '*composite') or not (self.composite_contains_html.isChecked() or self.composite_in_comments_box.isChecked())
+        for w in (self.web_search_label, self.web_search_template, self.web_search_toolbutton):
+            w.setEnabled(enabled)
+
+    def datatype_changed(self, *args: object) -> None:
         try:
             col_type = self.column_types[self.column_type_box.currentIndex()]['datatype']
         except Exception:
@@ -703,8 +765,8 @@ class CreateCustomColumn(QDialog):
                         '<li>MMMM : the long localized <b>month</b> name (e.g. "January" to "December").</li>'
                         '<li>yy   : the year as two digit number (00 to 99).</li>'
                         '<li>yyyy : the year as four digit number.</li>'
-                        '<li>h    : the hours without a leading 0 (0 to 11 or 0 to 23, depending on am/pm)</li>'
-                        '<li>hh   : the hours with a leading 0 (00 to 11 or 00 to 23, depending on am/pm)</li>'
+                        '<li>h    : the hours without a leading 0 (1 to 12 with am/pm or 0 to 23 without am/pm)</li>'
+                        '<li>hh   : the hours with a leading 0 (01 to 12 with am/pm or 00 to 23 without am/pm)</li>'
                         '<li>m    : the <b>minutes</b> without a leading 0 (0 to 59)</li>'
                         '<li>mm   : the <b>minutes</b> with a leading 0 (00 to 59)</li>'
                         '<li>s    : the seconds without a leading 0 (0 to 59)</li>'
@@ -715,7 +777,7 @@ class CreateCustomColumn(QDialog):
                         '</ul></p>'
                         '<p>For example:\n'
                         '<ul>\n'
-                        '<li>ddd, d MMM yyyy gives Mon, 5 Jan 2010</li>\n'
+                        '<li>ddd, d MMM yyyy gives Tue, 5 Jan 2010</li>\n'
                         '<li>dd MMMM yy gives 05 January 10</li>\n'
                         '</ul> '
                     )
@@ -734,8 +796,9 @@ class CreateCustomColumn(QDialog):
                     self.format_box.setToolTip(
                         '<p>'
                         + _(
-                            'Examples: The format <code>{0:0>4d}</code> '
-                            'gives a 4-digit number with leading zeros. The format '
+                            'Examples: The format <code>{0:04d}</code> '
+                            'pads the number with leading zeros to a width of 4 characters, '
+                            'including any minus sign, so 12 becomes 0012 and -12 becomes -012. The format '
                             '<code>{0:d}&nbsp;days</code> prints the number then the word "days"'
                         )
                         + '</p>'
@@ -791,6 +854,7 @@ class CreateCustomColumn(QDialog):
         self.web_search_label.setVisible(has_url_template)
         self.web_search_template.setVisible(has_url_template)
         self.web_search_toolbutton.setVisible(has_url_template)
+        self.update_web_search_template_state()
 
         self.allow_half_stars.setVisible(col_type == 'rating')
 
@@ -799,21 +863,24 @@ class CreateCustomColumn(QDialog):
         self.bool_button_group_label.setVisible(is_bool)
         self.bool_show_label.setVisible(is_bool)
 
-    def accept(self):
+    def accept(self) -> None:
         col = str(self.column_name_box.text()).strip()
         if not col:
-            return self.simple_error('', _('No lookup name was provided'))
+            self.simple_error('', _('No lookup name was provided'))
+            return
         col = col.removeprefix('#')
         if re.match(r'^\w*$', col) is None or not col[0].isalpha() or col.lower() != col:
-            return self.simple_error(
+            self.simple_error(
                 '',
                 _('The lookup name must contain only lower case letters, digits and underscores, and start with a letter'),
             )
+            return
         if col.endswith('_index'):
-            return self.simple_error(
+            self.simple_error(
                 '',
                 _('Lookup names cannot end with _index, because these names are reserved for the index of a series column.'),
             )
+            return
         col_heading = str(self.column_heading_box.text()).strip()
         coldef = self.column_types[self.column_type_box.currentIndex()]
         col_type = str(coldef['datatype'])
@@ -823,13 +890,15 @@ class CreateCustomColumn(QDialog):
         else:
             is_multiple = False
         if not col_heading:
-            return self.simple_error('', _('No column heading was provided'))
+            self.simple_error('', _('No column heading was provided'))
+            return
 
-        db = self.gui.library_view.model().db
+        db = self.gui.current_db
         key = db.field_metadata.custom_field_prefix + col
         cc = self.caller.custcols
         if key in cc and (not self.editing_col or cc[key]['colnum'] != self.orig_column_number):
-            return self.simple_error('', _('The lookup name %s is already used') % col)
+            self.simple_error('', _('The lookup name %s is already used') % col)
+            return
         bad_head = False
         for cc in self.caller.custcols.values():
             if cc['name'] == col_heading and cc['colnum'] != self.orig_column_number:
@@ -869,11 +938,13 @@ class CreateCustomColumn(QDialog):
                     except Exception:
                         tv = UNDEFINED_DATE
                     if tv == UNDEFINED_DATE:
-                        return self.simple_error(_('Invalid default value'), _('The default value must be "Now" or a date'))
+                        self.simple_error(_('Invalid default value'), _('The default value must be "Now" or a date'))
+                        return
                     display_dict['default_value'] = default_val
         elif col_type == 'composite':
             if not str(self.composite_box.text()).strip():
-                return self.simple_error('', _('You must enter a template for composite columns'))
+                self.simple_error('', _('You must enter a template for composite columns'))
+                return
             if self.composite_in_comments_box.isChecked():
                 display_dict = {
                     'composite_template': str(self.composite_box.text()).strip(),
@@ -892,26 +963,31 @@ class CreateCustomColumn(QDialog):
 
         elif col_type == 'enumeration':
             if not str(self.enum_box.text()).strip():
-                return self.simple_error('', _('You must enter at least one value for enumeration columns'))
+                self.simple_error('', _('You must enter at least one value for enumeration columns'))
+                return
             l = [v.strip() for v in str(self.enum_box.text()).split(',') if v.strip()]
             l_lower = [v.lower() for v in l]
             for i, v in enumerate(l_lower):
                 if v in l_lower[i + 1 :]:
-                    return self.simple_error('', _('The value "{0}" is in the list more than once, perhaps with different case').format(l[i]))
+                    self.simple_error('', _('The value "{0}" is in the list more than once, perhaps with different case').format(l[i]))
+                    return
             c = str(self.enum_colors.text())
             if c:
                 c = [v.strip() for v in str(self.enum_colors.text()).split(',')]
             else:
                 c = []
             if len(c) != 0 and len(c) != len(l):
-                return self.simple_error('', _('The colors box must be empty or contain the same number of items as the value box'))
+                self.simple_error('', _('The colors box must be empty or contain the same number of items as the value box'))
+                return
             for tc in c:
-                if tc not in QColor.colorNames() and not re.match(r'#(?:[0-9a-f]{3}){1,4}', tc, re.I):
-                    return self.simple_error('', _('The color {0} is unknown').format(tc))
+                if tc not in QColor.colorNames() and not re.match(r'#(?:[0-9a-f]{3}){1,4}', tc, re.IGNORECASE):
+                    self.simple_error('', _('The color {0} is unknown').format(tc))
+                    return
             display_dict = {'enum_values': l, 'enum_colors': c}
             if default_val:
                 if default_val not in l:
-                    return self.simple_error(_('Invalid default value'), _('The default value must be one of the permitted values'))
+                    self.simple_error(_('Invalid default value'), _('The default value must be one of the permitted values'))
+                    return
                 display_dict['default_value'] = default_val
         elif col_type == 'text' and is_multiple:
             display_dict = {'is_names': self.is_names.isChecked()}
@@ -933,7 +1009,8 @@ class CreateCustomColumn(QDialog):
                         tv = float(default_val)
                         display_dict['default_value'] = tv
                 except Exception:
-                    return self.simple_error(_('Invalid default value'), msg)
+                    self.simple_error(_('Invalid default value'), msg)
+                    return
         elif col_type == 'comments':
             display_dict['heading_position'] = str(self.comments_heading_position.currentData())
             display_dict['interpret_as'] = str(self.comments_type.currentData())
@@ -942,20 +1019,24 @@ class CreateCustomColumn(QDialog):
             display_dict['allow_half_stars'] = half_stars
             if default_val:
                 try:
-                    tv = int((float(default_val) if half_stars else int(default_val)) * 2)
-                except Exception:
-                    tv = -1
-                if tv < 0 or tv > 10:
+                    doubled = float(default_val) * 2
+                except ValueError:
+                    doubled = -1.0
+                # Ratings are stored as twice the number of stars
+                step = 1 if half_stars else 2
+                if not (0 <= doubled <= 10) or doubled != int(doubled) or int(doubled) % step:
                     if half_stars:
-                        return self.simple_error(_('Invalid default value'), _('The default value must be a real number between 0 and 5.0'))
+                        self.simple_error(_('Invalid default value'), _('The default value must be a whole number or a half step, such as 3.5, from 0 to 5'))
                     else:
-                        return self.simple_error(_('Invalid default value'), _('The default value must be an integer between 0 and 5'))
-                display_dict['default_value'] = tv
+                        self.simple_error(_('Invalid default value'), _('The default value must be a whole number from 0 to 5'))
+                    return
+                display_dict['default_value'] = int(doubled)
         elif col_type == 'bool':
             if default_val:
                 tv = {_('Yes'): True, _('No'): False}.get(default_val, None)
                 if tv is None:
-                    return self.simple_error(_('Invalid default value'), _('The default value must be "Yes" or "No"'))
+                    self.simple_error(_('Invalid default value'), _('The default value must be "Yes" or "No"'))
+                    return
                 display_dict['default_value'] = tv
             show_icon = bool(self.bool_show_icon_button.isChecked()) or bool(self.bool_show_both_button.isChecked())
             show_text = bool(self.bool_show_text_button.isChecked()) or bool(self.bool_show_both_button.isChecked())
@@ -1056,8 +1137,11 @@ class CreateNewCustomColumn:
     list might be incorrect. As said above, the best way to get current values
     is to create a similar column and look at the values in 'display'.
       all types:
-        'default_value': a string representation of the default value for the
-                         column. Permitted values are type specific
+        'default_value': the default value for the column. The type is column
+                         type specific: True or False for bool columns, an
+                         int from 0 to 10 (twice the number of stars) for
+                         rating columns, a number for int and float columns
+                         and a string otherwise
         'description': a string containing the column's description
       comments columns:
         'heading_position': a string specifying where a comment heading goes:
@@ -1070,14 +1154,16 @@ class CreateNewCustomColumn:
         'make_category': True or False -- whether the column is shown in the tag browser
         'contains_html': True or False -- whether the column is interpreted as HTML
         'use_decorations': True or False -- should check marks be displayed
-        'search_template': a template used to construct a search URL for book details
+        'web_search_template': a template used to construct a search URL for book details
       datetime columns:
         'date_format': a string specifying the display format
       enumerated columns
-        'enum_values': a string containing comma-separated valid values for an enumeration
-        'enum_colors': a string containing comma-separated colors for an enumeration
+        'enum_values': a list of strings containing the valid values for an
+                       enumeration, for example ['one', 'two', 'three']
+        'enum_colors': a list of strings containing the colors for the values,
+                       for example ['blue', 'orange', 'pink']
         'use_decorations': True or False -- should check marks be displayed
-        'search_template': a template used to construct a search URL for book details
+        'web_search_template': a template used to construct a search URL for book details
       float columns:
         'decimals': the number of decimal digits to allow when editing (int). Range: 1 - 9
       float and int columns:
@@ -1085,11 +1171,11 @@ class CreateNewCustomColumn:
       rating columns:
         'allow_half_stars': True or False -- are half-stars allowed
       series columns:
-        'search_template': a template used to construct a search URL for book details
+        'web_search_template': a template used to construct a search URL for book details
       text columns:
         'is_names': True or False -- whether the items are comma or ampersand separated
         'use_decorations': True or False -- should check marks be displayed
-        'search_template': a template used to construct a search URL for book details
+        'web_search_template': a template used to construct a search URL for book details
 
     This method returns a tuple (Result.enum_value, message). If tuple[0] is
     Result.COLUMN_ADDED then the message is the lookup name including the '#'.
@@ -1122,25 +1208,27 @@ class CreateNewCustomColumn:
         MUST_RESTART = 9
         COLUMN_EDITED = 11
 
-    def __init__(self, gui) -> None:
+    custcols: dict[str, CustomColumnEntry]
+
+    def __init__(self, gui: Main) -> None:
         self.gui = gui
         self.restart_required = gui.must_restart_before_config
-        self.db = db = self.gui.library_view.model().db
-        self.custcols = copy.deepcopy(db.field_metadata.custom_field_metadata())
+        self.db = db = self.gui.current_db
+        self.custcols = cast('dict[str, CustomColumnEntry]', copy.deepcopy(db.field_metadata.custom_field_metadata()))
         # Get the largest internal column number so we can be sure that we can
         # detect duplicates.
-        self.created_count = max((x['colnum'] for x in self.custcols.values()), default=0) + 1
+        self.created_count = max((x['colnum'] or 0 for x in self.custcols.values()), default=0) + 1
 
     def create_column(
         self,
-        lookup_name,
-        column_heading,
-        datatype,
-        is_multiple,
-        display=None,
-        generate_unused_lookup_name=False,
-        freeze_lookup_name=True,
-    ):
+        lookup_name: str,
+        column_heading: str | None,
+        datatype: str,
+        is_multiple: bool,
+        display: dict[str, Any] | None = None,
+        generate_unused_lookup_name: bool = False,
+        freeze_lookup_name: bool = True,
+    ) -> tuple[Result, str | None]:
         """See the class documentation for more information."""
         if display is None:
             display = {}
@@ -1188,12 +1276,12 @@ class CreateNewCustomColumn:
 
         return self._create_or_edit_column(lookup_name, freeze_lookup_name=freeze_lookup_name, operation='create')
 
-    def edit_existing_column(self, lookup_name):
+    def edit_existing_column(self, lookup_name: str) -> tuple[Result, str | None]:
         if lookup_name not in self.custcols:
-            return self.Result.INVALID_KEY
+            return (self.Result.INVALID_KEY, _('The custom column %s does not exist') % lookup_name)
         return self._create_or_edit_column(lookup_name, freeze_lookup_name=False, operation='edit')
 
-    def _create_or_edit_column(self, lookup_name, freeze_lookup_name, operation=None):
+    def _create_or_edit_column(self, lookup_name: str, freeze_lookup_name: bool, operation: str | None = None) -> tuple[Result, str | None]:
         try:
             dialog = CreateCustomColumn(
                 self.gui,
@@ -1216,6 +1304,7 @@ class CreateNewCustomColumn:
                     return (self.Result.COLUMN_ADDED, self.cc_column_key)
                 # editing/viewing
                 if operation == 'edit':
+                    assert cc['colnum'] is not None
                     self.db.set_custom_column_metadata(cc['colnum'], name=cc['name'], label=cc['label'], display=cc['display'], notify=False)
                     if '*must_restart' in cc:
                         self.gui.must_restart_before_config = True
@@ -1230,7 +1319,7 @@ class CreateNewCustomColumn:
         self.custcols.pop(lookup_name, None)
         return (self.Result.CANCELED, _('Canceled'))
 
-    def current_columns(self):
+    def current_columns(self) -> dict[str, CustomColumnEntry]:
         """
         Return the currently defined custom columns
 
@@ -1254,7 +1343,7 @@ class CreateNewCustomColumn:
         # items in the dict.
         return copy.deepcopy(self.custcols)
 
-    def current_headings(self):
+    def current_headings(self) -> dict[str | None, str]:
         """
         Return the currently defined column headings
 
@@ -1264,6 +1353,6 @@ class CreateNewCustomColumn:
         """
         return {v['name']: ('#' + v['label']) for v in self.custcols.values()}
 
-    def must_restart(self):
+    def must_restart(self) -> bool:
         """Return true if calibre must be restarted before new columns can be added."""
         return self.restart_required
