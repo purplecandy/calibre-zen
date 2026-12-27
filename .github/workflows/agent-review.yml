@@ -1,0 +1,37 @@
+name: agent-review
+
+on:
+  pull_request:
+    # labeled and unlabeled let skip-ai-review and bypass-ai-review take effect.
+    # The job's if ignores other labels, so they start no run.
+    types: [opened, reopened, ready_for_review, labeled, unlabeled]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  # Runs when a PR opens or leaves draft, when a review label changes, or when someone
+  # with write access comments "/review". The reusable workflow waits a minute after a PR
+  # opens, then reads its labels to decide.
+  review:
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       (!contains(fromJSON('["labeled","unlabeled"]'), github.event.action) ||
+        contains(fromJSON('["skip-ai-review","bypass-ai-review"]'), github.event.label.name))) ||
+      (github.event.issue.pull_request && github.event.issue.state == 'open' &&
+       (github.event.comment.body == '/review' || startsWith(github.event.comment.body, '/review ')) &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    uses: purplecandy/reusables/.github/workflows/agent-review.yml@v1
+    with:
+      # The AI review from purplecandy/reusables. standards checks a change against
+      # docs/guides/standards.md, as the base branch has it.
+      reviewers: >-
+        [
+          {"name": "standards", "rules": "docs/guides/standards.md"}
+        ]
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}

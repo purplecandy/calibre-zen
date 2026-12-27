@@ -77,7 +77,7 @@ class TestIdentity(unittest.TestCase):
 
     def test_upstream_files_changed_are_only_the_known_ones(self):
         """
-        The rule in .claude/CLAUDE.md as a test: against the upstream tag, the
+        Rule U1 in docs/guides/standards.md as a test: against the upstream tag, the
         only files that differ under src/calibre and setup/ are the hook, the
         install copy rule, the fork-identity files, and files whose whole
         change is `.setProperty('zenVariant', ...)` lines.
