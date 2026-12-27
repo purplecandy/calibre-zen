@@ -2148,6 +2148,10 @@ sleeping. A GUI test asserts on the same objects the code exposes -- `gui.zen_ce
 `gui.zen_status`, `gui.tags_view.zen_filter_panel` -- so a rename there is a
 test failure, on purpose.
 
+`./zen-test --pictures DIR` photographs every screen instead (`pictures.py`),
+and `.github/workflows/zen-upgrade-pictures.yml` puts the before and after of
+each on a pull request that moves the pinned calibre.
+
 CI (`.github/workflows/zen-ci.yml`) runs the same suite on calibre's own Linux
 release binary, after linting and byte-compiling the whole tree with that
 binary's interpreter.

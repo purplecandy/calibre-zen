@@ -393,6 +393,8 @@ unchanged.
 - Take both sides from a build of each, on copies of the same library, and
   diff each pair. The diff finds what changed.
 - Take them headless, never from the screen.
+- An upgrade of calibre gets every screen from the `zen upgrade pictures`
+  workflow, in a comment.
 - Host them on the `pr-assets` branch, one folder per pull request, and link
   the `raw.githubusercontent.com` addresses.
 

@@ -11,6 +11,7 @@
 #   ./zen-test theme icons         only these modules (test_theme.py, test_icons.py)
 #   ./zen-test gui -k search       tests whose name contains "search"
 #   ./zen-test --list              list what would run
+#   ./zen-test --pictures DIR      photograph every screen into DIR instead
 #
 # Environment:
 #   CALIBRE_ZEN_CALIBRE_DEBUG  the calibre-debug to run. Default: the one in

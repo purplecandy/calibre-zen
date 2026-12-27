@@ -7,7 +7,7 @@ match on it or to photograph it.
 
 calibre builds the reader's web UI in script, and a rule for markup that has
 changed matches nothing without a word. test_reader_rules.py compares the
-counts from here with the ones on record. `./zen-test --shots` takes the
+counts from here with the ones on record. pictures.py takes the
 pictures.
 
 A screen is a list of steps. Each one is `(kind, argument, selector)`: do it,
@@ -191,6 +191,7 @@ def visit(work: str, names=tuple(SCREENS), pictures: str = '') -> dict:
     Open each screen and return `{name: {'rules': {rule: count}, 'bad': [...], 'error': ''}}`.
     `pictures` is a folder to save a PNG of each in. `work` is scratch space.
     """
+    os.makedirs(work, exist_ok=True)
     book = make_book(os.path.join(work, 'screens.epub'))
 
     def one(name: str) -> dict:
@@ -258,7 +259,7 @@ def drive(name: str, book: str, out: str, png: str) -> None:
     result = {'rules': {}, 'bad': [], 'error': ''}
 
     def finish(viewer):
-        if png:
+        if png and not result['error']:
             viewer.grab().save(png)
         with open(out, 'w', encoding='utf-8') as f:
             json.dump(result, f)
@@ -329,6 +330,7 @@ def drive(name: str, book: str, out: str, png: str) -> None:
     def __init__(self, *a, **k):
         init(self, *a, **k)
         self.resize(*SIZE)
+        QApplication.instance().setCursorFlashTime(0)  # a caret is there or not by luck
 
     def show_loading_message(self, msg):
         loading(self, msg)

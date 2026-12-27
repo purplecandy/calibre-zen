@@ -78,6 +78,15 @@ hdiutil detach -quiet "$runtime_dir/mount"
 rm -r "$runtime_dir"
 ```
 
+If `test_reader_rules` fails, the new calibre draws a reader screen differently and one of our CSS rules no longer reaches it. The message names the rule and the screen. Look at that screen, fix the rule in `src/calibre_zen/reader/look/css/`, then write the record again and read its diff:
+
+```sh
+CALIBRE_ZEN_RECORD_RULES=1 CALIBRE_ZEN_CALIBRE_DEBUG="$debug" ./zen-test reader_rules
+git diff src/calibre_zen/tests/reader_rules.json
+```
+
+A screen that did not open has moved or lost its button. Its steps are in `src/calibre_zen/tests/reader_screens.py`.
+
 Run the lint and format checks with the Ruff version pinned in `.github/workflows/zen-ci.yml`. At the time of this guide, it is 0.17.7:
 
 ```sh
@@ -103,6 +112,15 @@ Fill in `.github/pull_request_template.md` with the visible changes, trade-offs,
 
 ```sh
 gh pr create -R purplecandy/calibre-zen --base zen --head "wt/upstream-$new_version" --title "Update calibre to $new_version" --body-file /path/to/pr-body.md --reviewer purplecandy
+```
+
+The `zen upgrade pictures` workflow runs on any PR that changes `packaging/upstream.json`. It photographs the main window, the metadata editor, every page of Preferences and every reader screen on the old calibre and on the new one, and leaves a comment with each pair that differs. Look through all of them, and say in the description which changes are calibre's and which you fixed. The pictures are of Linux, with three books.
+
+To see the same on your own machine, photograph both trees, each with its own calibre, and compare:
+
+```sh
+CALIBRE_ZEN_CALIBRE_DEBUG="$debug" ./zen-test --pictures /tmp/after
+"$debug" -e src/calibre_zen/tests/pictures.py -- /tmp/before /tmp/after /tmp/changed
 ```
 
 On the PR, check `zen ci`, CodeQL, and the Linux package jobs. The Linux jobs build archives, install them, and build Flatpaks. macOS and Windows packaging runs after a push to `zen` or a release tag, so those jobs are skipped on a PR.

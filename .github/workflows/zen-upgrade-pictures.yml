@@ -1,0 +1,144 @@
+# Before and after pictures of every screen, on a pull request that moves the
+# pinned calibre.
+#
+# A new calibre can change a screen we restyle without breaking a test. So the
+# branch the pull request goes into and the pull request itself are each
+# photographed on the calibre they pin, on one runner so the fonts are the
+# same, and the pairs that differ go in a comment. See
+# src/calibre_zen/tests/pictures.py.
+#
+# It also runs when this file or pictures.py changes, to try them out. Both
+# sides are the same calibre then, and nothing should differ.
+name: zen upgrade pictures
+
+on:
+  pull_request:
+    paths:
+      - packaging/upstream.json
+      - .github/workflows/zen-upgrade-pictures.yml
+      - src/calibre_zen/tests/pictures.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zen-upgrade-pictures-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  take:
+    name: take
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TZ: Etc/UTC
+    steps:
+      # The pull request merged into its branch; the first parent is the branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: The branch as it is, with this pull request's camera
+        run: |
+          git checkout -q "$GITHUB_SHA^1"
+          git checkout -q "$GITHUB_SHA" -- zen-test src/calibre_zen/tests
+
+      - name: The old calibre
+        id: old
+        uses: ./.github/actions/calibre-runtime
+
+      # A screen only one side has is in the report, so it does not stop here.
+      - name: Before
+        env:
+          CALIBRE_ZEN_CALIBRE_DEBUG: ${{ steps.old.outputs.calibre-debug }}
+        run: |
+          ./zen-test --pictures "$RUNNER_TEMP/pictures" || echo "::warning::some screens did not open before the upgrade, see the log"
+          mv "$RUNNER_TEMP/pictures" "$RUNNER_TEMP/before"
+
+      - name: The pull request
+        run: |
+          git checkout -qf "$GITHUB_SHA"
+          git clean -ffdxq
+
+      - name: The new calibre
+        id: new
+        uses: ./.github/actions/calibre-runtime
+
+      - name: After
+        env:
+          CALIBRE_ZEN_CALIBRE_DEBUG: ${{ steps.new.outputs.calibre-debug }}
+        run: |
+          ./zen-test --pictures "$RUNNER_TEMP/pictures" || echo "::warning::some screens did not open after the upgrade, see the log"
+          mv "$RUNNER_TEMP/pictures" "$RUNNER_TEMP/after"
+
+      - name: Compare
+        env:
+          CALIBRE_DEBUG: ${{ steps.new.outputs.calibre-debug }}
+        run: |
+          "$CALIBRE_DEBUG" -e src/calibre_zen/tests/pictures.py -- "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" "$RUNNER_TEMP/changed"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: changed
+          path: ${{ runner.temp }}/changed
+
+      # All of them, for a closer look.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: every-picture
+          path: |
+            ${{ runner.temp }}/before
+            ${{ runner.temp }}/after
+
+  # The only part that can write, so it runs nothing from the pull request.
+  # A fork's token cannot write at all: its pictures stay in the artifacts.
+  comment:
+    name: comment
+    needs: take
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: pr-assets
+          path: assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: changed
+          path: changed
+
+      - name: Put the pictures on pr-assets and show them on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          dir="pr$PR/upgrade"
+          cd assets
+          git rm -rq --ignore-unmatch "$dir"
+          mkdir -p "$dir"
+          find ../changed -maxdepth 1 -name '*.png' -exec cp {} "$dir/" \;
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "Upgrade pictures for pull request $PR"
+            # Someone else may have pushed pictures for another pull request.
+            git push -q origin HEAD:pr-assets || { git pull -q --rebase origin pr-assets && git push -q origin HEAD:pr-assets; }
+          fi
+          # By commit, so a comment never shows a later run's pictures.
+          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$(git rev-parse HEAD)/$dir"
+          mark='<!-- zen upgrade pictures -->'
+          { echo "$mark"; sed "s|@BASE@|$url|g" ../changed/report.md; } > ../comment.md
+          # One comment, kept up to date. Other workflows comment as the same bot.
+          old=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .id" | head -n 1)
+          if [ -n "$old" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$old" -F body=@../comment.md --silent
+          else
+            gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file ../comment.md
+          fi
