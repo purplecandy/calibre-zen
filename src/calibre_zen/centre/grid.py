@@ -324,22 +324,34 @@ def install() -> bool:
 
 def ink(view) -> None:
     """
-    Text on the grid in a colour that shows against the grid zen paints.
+    The grid in the theme's own colours: its background, and text that shows on it.
 
     calibre picks the grid's text colour for its own background, a dark grey by
     default, so it chooses near-white. The app sheet paints the grid in the
     theme's base colour instead, which in a light scheme is white, and the
     title under each cover vanished. A texture is still calibre's to paint,
     so its choice stands then.
+
+    The sheet only wins at startup, when it is applied after calibre's colour.
+    Every later call, from Preferences or a switch between light and dark, puts
+    calibre's grey on the viewport last and it stayed. So the default grey is
+    replaced here too. A colour someone picked is not the default, and is left.
     """
     from qt.core import QPalette
 
-    from calibre.gui2 import qapplication_or_fail
+    from calibre.gui2 import is_dark_theme, qapplication_or_fail, resolve_grid_color
 
     if getattr(view, '_texture_pixmap', None) is not None:
         return
-    text = qapplication_or_fail().palette().color(QPalette.ColorRole.Text)
+    theme = qapplication_or_fail().palette()
+    text = theme.color(QPalette.ColorRole.Text)
     pal = view.palette()
     pal.setColor(QPalette.ColorRole.Text, text)
+    for_dark = is_dark_theme()
+    if tuple(resolve_grid_color(for_dark=for_dark)) == tuple(resolve_grid_color(for_dark=for_dark, use_defaults=True)):
+        base = theme.color(QPalette.ColorRole.Base)
+        pal.setColor(QPalette.ColorRole.Base, base)
+        pal.setColor(QPalette.ColorRole.Window, base)
+        view.viewport().setPalette(pal)
     view.setPalette(pal)  # inside calibre's own setting_color guard: no loop
     view.delegate.highlight_color = text

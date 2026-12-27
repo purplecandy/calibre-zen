@@ -509,6 +509,61 @@ class TestMainWindow(ZenTestCase):
         self.assertEqual(view.palette().color(QPalette.ColorRole.Text), text)
         self.assertEqual(view.delegate.highlight_color, text)
 
+    def grid_background(self) -> str:
+        "The colour painted in the grid's top left corner, outside every tile."
+        process_events(50)
+        return self.gui.grid_view.viewport().grab().toImage().pixelColor(1, 1).name()
+
+    def show_grid(self):
+        av = self.gui.library_view.alternate_views
+        self.addCleanup(av.show_view, None)
+        av.show_view('grid')
+        return self.gui.grid_view
+
+    def test_the_grid_keeps_the_theme_s_background(self):
+        "calibre re-applies its own dark grey whenever the grid's settings or the theme change."
+        from calibre.gui2 import gprefs, qapplication_or_fail
+
+        view = self.show_grid()
+        app = qapplication_or_fail()
+        before = gprefs['color_palette']
+
+        def restore():
+            gprefs['color_palette'] = before
+            app.palette_manager.refresh_palette()
+
+        self.addCleanup(restore)
+        seen = set()
+        for mode in ('dark', 'light'):
+            gprefs['color_palette'] = mode
+            app.palette_manager.refresh_palette()
+            base = app.palette().base().color().name()
+            seen.add(base)
+            self.assertEqual(self.grid_background(), base, f'after switching to {mode}')
+            view.refresh_settings()
+            self.assertEqual(self.grid_background(), base, f'after changing the grid settings in {mode}')
+        self.assertEqual(len(seen), 2, 'light and dark have the same background, so this proves nothing')
+
+    def test_a_grid_background_someone_picked_is_left_alone(self):
+        from calibre.gui2 import gprefs
+
+        view = self.show_grid()
+        before = gprefs['cover_grid_background']
+
+        def restore():
+            gprefs['cover_grid_background'] = before
+            view.refresh_settings()
+
+        self.addCleanup(restore)
+        gprefs['cover_grid_background'] = dict(before, migrated=True, light=[200, 220, 240], dark=[200, 220, 240])
+        view.refresh_settings()
+        self.assertEqual(self.grid_background(), '#c8dcf0')
+
+        gprefs['cover_grid_background'] = dict(before, migrated=True, light_texture=':dark_wood.png', dark_texture=':dark_wood.png')
+        view.refresh_settings()
+        self.assertIsNotNone(view._texture_pixmap, 'the texture did not load')
+        self.assertFalse(view.viewport().autoFillBackground(), 'a flat colour is painted over the texture')
+
     # ------------------------------------------------ Preferences -> Look & feel
 
     def look_and_feel_dialog(self):
