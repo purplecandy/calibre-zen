@@ -215,6 +215,9 @@ def install(router) -> bool:
     from calibre_zen.web import reader_look
 
     reader_look.install(router)
+    from calibre_zen.web import browse
+
+    browse.install()  # Languages among the filters
     router.finalize()
     from calibre_zen.web import switch
 
