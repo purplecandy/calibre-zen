@@ -785,13 +785,25 @@ a point size, because the same card is drawn on a Default tile and on a Tiny
 one. Stand-ins are cached per book, size and palette, keyed on the title and
 authors too, so an edit or a scheme switch shows on the next paint.
 
-The grid's **text colour** is corrected as well, by a wrap of
-`GridView.do_set_color`: calibre's own title strip under each cover (Look &
-feel -> Cover grid -> Show a field under the covers) had the same near-white
-ink. It now takes the application palette's text colour, except when the
-reader has a background texture, which calibre still paints and so still
-chooses for. If a stand-in ever fails to render, calibre's text falls back in
-that colour, and `tiles.py` rings the box it is written in.
+The grid's **colours** are corrected as well, by a wrap of
+`GridView.do_set_color` that runs every time calibre sets them: at startup,
+after Look & feel -> Cover grid changes, and on a switch between light and
+dark.
+
+- **Text.** calibre's own title strip under each cover (Look & feel -> Cover
+  grid -> Show a field under the covers) had the same near-white ink. It now
+  takes the application palette's text colour. If a stand-in ever fails to
+  render, calibre's text falls back in that colour, and `tiles.py` rings the
+  box it is written in.
+- **Background.** The app sheet paints the grid in the theme's base colour,
+  but only wins at startup. On every later call calibre put its default grey
+  back on the viewport, and it stayed. So while calibre's grid colour is still
+  its default, the wrap puts the theme's base colour on the view and its
+  viewport. A colour the reader picked is not the default, and calibre keeps
+  painting it.
+
+A background texture is calibre's to paint, so with one set the wrap changes
+neither.
 
 ### Cover-grid tiles
 
