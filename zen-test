@@ -11,12 +11,17 @@
 #   ./zen-test theme icons         only these modules (test_theme.py, test_icons.py)
 #   ./zen-test gui -k search       tests whose name contains "search"
 #   ./zen-test --list              list what would run
+#   ./zen-test --pictures DIR      photograph every screen into DIR instead
 #
 # Environment:
 #   CALIBRE_ZEN_CALIBRE_DEBUG  the calibre-debug to run. Default: the one in
 #                              CALIBRE_ZEN_BUNDLE (/Applications/calibre.app) on
 #                              macOS, else the first calibre-debug on PATH.
 #   QT_QPA_PLATFORM            offscreen unless set. Nothing is ever shown.
+#
+#   CALIBRE_ZEN_RECORD_RULES=1 with reader_rules: write down which screens each
+#                              of the reader's CSS rules matches on, after
+#                              changing one
 #
 # Config, cache and the test libraries all go in a fresh temporary directory
 # that is removed afterwards: a run never reads or writes your calibre-zen
@@ -58,6 +63,8 @@ export CALIBRE_CACHE_DIRECTORY="$WORK/cache"
 export CALIBRE_TEMP_DIR="$WORK/tmp"
 export CALIBRE_ZEN_TEST_DIR="$WORK"
 export CALIBRE_ZEN_TEST=1
+# For a test that starts a calibre process of its own.
+export CALIBRE_ZEN_CALIBRE_DEBUG="$DEBUG"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 export TZ="${TZ:-Etc/UTC}"
 # Never phone home from a test run.

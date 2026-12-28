@@ -1763,7 +1763,10 @@ the one, with only its chapters above it in the weight (`qt.current_entry`).
 Most of calibre's panels have no class names, so some rules match structure
 or inline-style text (`[style*="monospace"]`, `:nth-child` on the Colors
 page). Each one says what it matches. An upstream markup change costs that
-rule its look, never the reader its function.
+rule its look, never the reader its function, and `test_reader_rules.py` says
+which rule and on which screen. Adding, removing or rewording a selector
+changes the record it keeps, `tests/reader_rules.json`: write it again with
+`CALIBRE_ZEN_RECORD_RULES=1 ./zen-test reader_rules` and read the diff.
 
 Off with `CALIBRE_ZEN_READER_LOOK=0`, or Reader look in the overlay's menu.
 `.claude/skills/zen-preview/scripts/reader-shot.sh` photographs every state
@@ -2136,6 +2139,7 @@ settings; the runner refuses to start any other way.
 | `test_widgets.py` | widgets painted offscreen and judged by their pixels; the star rating driven through its own mouse, key and wheel events; the calendar's footer and size; both dropdown lists' delegate, sheet and row layout; spin box height; the rich text editor's toolbar and single border |
 | `test_icons.py` | every mapped glyph is vendored, every vendored glyph is an SVG Qt accepts, `QIcon.ic` serves the mapped names and falls through for the rest |
 | `test_gui.py` | end to end: the real `Main` window, offscreen, on a three-book library. Filter panel, centre, status bar and metadata editor installed; search narrows the list and the count; selecting a book fills the preview; a clean shutdown. And the Your columns form on a library with one custom column of each shape |
+| `test_reader_rules.py` | every CSS rule of the reader's look still matches on the screens it matched on, by opening each screen in a real reader (`reader_screens.py`) and comparing with `reader_rules.json`. A rule with an empty list there is one no screen reaches. The slowest module, about 40 seconds |
 
 `./zen-test theme icons` runs two modules, `-k search` filters by name and
 `--list` shows what would run. `base.py` holds the one `Application`, the
@@ -2143,6 +2147,10 @@ library builder and `wait_until`, which is how a test waits on Qt rather than
 sleeping. A GUI test asserts on the same objects the code exposes -- `gui.zen_centre`,
 `gui.zen_status`, `gui.tags_view.zen_filter_panel` -- so a rename there is a
 test failure, on purpose.
+
+`./zen-test --pictures DIR` photographs every screen instead (`pictures.py`),
+and `.github/workflows/zen-upgrade-pictures.yml` puts the before and after of
+each on a pull request that moves the pinned calibre.
 
 CI (`.github/workflows/zen-ci.yml`) runs the same suite on calibre's own Linux
 release binary, after linting and byte-compiling the whole tree with that

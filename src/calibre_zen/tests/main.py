@@ -5,6 +5,7 @@
 The test runner. Started by ./zen-test as
 
     calibre-debug -e src/calibre_zen/tests/main.py -- [module ...] [-k pattern] [--list] [-q]
+    calibre-debug -e src/calibre_zen/tests/main.py -- --pictures DIR
 
 with the tree on the path and a temporary config directory in force. It
 refuses to run any other way, because a test that writes into a person's real
@@ -137,6 +138,11 @@ def banner() -> None:
 def main(argv: list[str]) -> int:
     guard()
     isolate_ipc()
+    if argv[:1] == ['--pictures']:
+        from calibre_zen.tests.pictures import take
+
+        banner()
+        return 1 if take(argv[1] if len(argv) > 1 else die('--pictures needs a folder')) else 0
     wanted, patterns = [], []
     verbosity = 2
     list_only = False
